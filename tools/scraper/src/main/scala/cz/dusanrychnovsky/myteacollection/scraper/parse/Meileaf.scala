@@ -28,9 +28,9 @@ private def parseBreadcrumbs(doc: Document): List[String] =
     .map(_.text.trim)
     .toList
 
-def parseMeileafTea(html: String, url: URL): IO[ParseError, TeaInfo] =
+def parseMeileafTea(html: String, url: URL): IO[ParseError, TeaListing] =
   for
-    doc   <- ZIO.attempt(Jsoup.parse(html)).orDie
+    doc   <- ZIO.attempt(Jsoup.parse(html, url.encode)).orDie
     title <- parseElementText(doc, "h1.product-info__title")
     name  <- parseElementText(doc, "h2.product-info__subtitle")
     details         = parseDetails(doc)
@@ -39,18 +39,24 @@ def parseMeileafTea(html: String, url: URL): IO[ParseError, TeaInfo] =
       .fromOption(breadcrumbNames.lift(1))
       .orElseFail(ParseError("missing tea type in breadcrumbs"))
     teaType <- resolveTeaType(teaTypeName)
-  yield TeaInfo(
-    title = Title(title),
-    name = Name(name),
-    description = Description("N/A"),
-    types = Set(teaType),
-    vendor = Vendor.MeiLeaf,
-    url = url,
-    season = details.get("Season").flatMap(parseSeason),
-    cultivar = details.get("Cultivar"),
-    origin = details.get("Origin").flatMap(parseLocation),
-    elevation = details.get("Elevation").flatMap(parseElevation),
-    price = "N/A",
-    brewingInstructions = "N/A",
-    inStock = true
+    imageUrls <- ZIO.foreach(
+      doc.select("div.product-info__gallery img.image-gallery__main").asScala.toList
+    )(image => parseImageUrl(image, "data-image-src"))
+  yield TeaListing(
+    info = TeaInfo(
+      title = Title(title),
+      name = Name(name),
+      description = Description("N/A"),
+      types = Set(teaType),
+      vendor = Vendor.MeiLeaf,
+      url = url,
+      season = details.get("Season").flatMap(parseSeason),
+      cultivar = details.get("Cultivar"),
+      origin = details.get("Origin").flatMap(parseLocation),
+      elevation = details.get("Elevation").flatMap(parseElevation),
+      price = "N/A",
+      brewingInstructions = "N/A",
+      inStock = true
+    ),
+    imageUrls = imageUrls.distinct
   )

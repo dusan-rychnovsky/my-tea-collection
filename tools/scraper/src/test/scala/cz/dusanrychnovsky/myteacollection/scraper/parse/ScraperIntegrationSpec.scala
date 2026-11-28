@@ -13,19 +13,19 @@ import zio.test.TestAspect.*
 object ScraperIntegrationSpec extends ZIOSpecDefault:
 
   private def scrapeUrl(raw: String)
-    : ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaInfo] =
+    : ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaListing] =
     for
-      url  <- ZIO.fromEither(URL.decode(raw)).orDie
-      info <- scrape(url)
-    yield info
+      url     <- ZIO.fromEither(URL.decode(raw)).orDie
+      listing <- scrape(url)
+    yield listing
 
   def spec = suite("Scraper integration")(
     test("parses Jade Star 9 from meileaf.com") {
       val raw      = "https://meileaf.com/tea/tea-jtic/"
       val expected = URL.decode(raw).toOption.get
-      scrapeUrl(raw).map { info =>
+      scrapeUrl(raw).map { listing =>
         assertTrue(
-          info == TeaInfo(
+          listing.info == TeaInfo(
             title = Title("Jade Star 9"),
             name = Name("2008 Bai Mu Dan and Shou Mei"),
             description = Description("N/A"),
@@ -39,7 +39,30 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
             price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
-          )
+          ),
+          listing.imageUrls.map(_.encode) == List(
+            "/uploaded/thumbnails/69b2f4f740ece264233282_36075477da4b2cbf_8f15c9b3.jpg",
+            "/uploaded/thumbnails/69b2f4f746816250117074_36075477da4b2cbf_8f15c9b3.jpg",
+            "/uploaded/thumbnails/69b2f4f76317d964042660_36075477da4b2cbf_8f15c9b3.jpg",
+            "/uploaded/thumbnails/69b2f4f5d1df4272848527_36075477da4b2cbf_129c122e.jpg"
+          ).map(path => s"https://meileaf.com$path")
+        )
+      }
+    },
+    test("extracts seven full-size gallery images from Find Your Sunshine 2") {
+      val expectedPaths = List(
+        "/uploaded/thumbnails/6290fa144e8918.56415674_36075477da4b2cbf_ef60ec68.jpg",
+        "/uploaded/thumbnails/6290fa159e8838.67023599_36075477da4b2cbf_986881ed.jpg",
+        "/uploaded/thumbnails/6290fa15b267d6.50116530_36075477da4b2cbf_986881ed.jpg",
+        "/uploaded/thumbnails/6290fa15668893.95363527_36075477da4b2cbf_986881ed.jpg",
+        "/uploaded/thumbnails/64055e53ea8826.95901749_36075477da4b2cbf_8b747642.jpg",
+        "/uploaded/thumbnails/640aa310d618d6.45598105_36075477da4b2cbf_0282cb97.jpg",
+        "/uploaded/thumbnails/65aaa3e53718d8.82903459_36075477da4b2cbf_7f96b142.jpg"
+      )
+      scrapeUrl("https://meileaf.com/tea/find-your-sunshine-2/").map { listing =>
+        assertTrue(
+          listing.info.title == Title("Find Your Sunshine 2"),
+          listing.imageUrls.map(_.encode) == expectedPaths.map(path => s"https://meileaf.com$path")
         )
       }
     },
@@ -83,9 +106,9 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
     test("parses Esence 2014 from store.meetea.cz") {
       val raw      = "https://store.meetea.cz/shu-puer/esence-2014/"
       val expected = URL.decode(raw).toOption.get
-      scrapeUrl(raw).map { info =>
+      scrapeUrl(raw).map { listing =>
         assertTrue(
-          info == TeaInfo(
+          listing.info == TeaInfo(
             title = Title("Esence 2014"),
             name = Name("2014 Haiwan Laochatou 9908 Fangcha"),
             description = Description(
@@ -101,7 +124,29 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
             price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
+          ),
+          listing.imageUrls.size == 1,
+          listing.imageUrls.headOption.exists(_.path.encode.contains("/shop/big/"))
+        )
+      }
+    },
+    test("extracts exactly seven full-size images from 8582 Menghai TF 1998") {
+      scrapeUrl("https://store.meetea.cz/sheng-puer/8582-menghai-tf-1998/").map { listing =>
+        assertTrue(
+          listing.info.title == Title("8582 Menghai TF 1998"),
+          listing.imageUrls.size == 7,
+          listing.imageUrls.distinct.size == 7,
+          listing.imageUrls.forall(url =>
+            url.host.contains("cdn.myshoptet.com") && url.path.encode.contains("/shop/big/")
           )
+        )
+      }
+    },
+    test("returns no images for the Taiwan Rou Gui 2026 placeholder") {
+      scrapeUrl("https://store.meetea.cz/polozeleny-caj/taiwan-rou-gui-2026/").map { listing =>
+        assertTrue(
+          listing.info.title == Title("Taiwan Rou Gui 2026"),
+          listing.imageUrls.isEmpty
         )
       }
     }

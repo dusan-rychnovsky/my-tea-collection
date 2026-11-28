@@ -24,6 +24,7 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
       assertTrue(
         lookupTeaType("Tmavý čaj (Shu Puer)").contains(TeaType.ShuPuerh),
         lookupTeaType("Tmavý čaj (SHU PUERH)").contains(TeaType.ShuPuerh),
+        lookupTeaType("Zrající čaj (Sheng Puer)").contains(TeaType.ShengPuerh),
         lookupTeaType("Premium [WHITE TEA] selection").contains(TeaType.WhiteTea),
         lookupTeaType("Čaj: ZELENÝ ČAJ (jarní)").contains(TeaType.GreenTea)
       )
@@ -31,7 +32,8 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
     test("accepts repeated names and aliases for the same type") {
       assertTrue(
         lookupTeaType("Green Tea / zelený čaj / GREEN TEA").contains(TeaType.GreenTea),
-        lookupTeaType("Shu Puer / Shu Puerh").contains(TeaType.ShuPuerh)
+        lookupTeaType("Shu Puer / Shu Puerh").contains(TeaType.ShuPuerh),
+        lookupTeaType("Sheng Puer / SHENG PUERH").contains(TeaType.ShengPuerh)
       )
     },
     test("rejects labels naming distinct tea types") {

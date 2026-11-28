@@ -33,6 +33,7 @@ object MeileafParserSpec extends ZIOSpecDefault:
       |    <h2 class="product-info__subtitle" itemprop="alternateName">
       |      2008 Bai Mu Dan and Shou Mei
       |    </h2>
+      |    <img class="product-image" src="https://meileaf.com/images/tea-jtic.jpg" />
       |    <dl class="product-detail">
       |      <dt class="product-detail__title">SEASON</dt>
       |      <dd itemprop="additionalProperty" itemscope itemtype="https://schema.org/PropertyValue"
@@ -63,11 +64,57 @@ object MeileafParserSpec extends ZIOSpecDefault:
       |</html>
       |""".stripMargin
 
+  private def withGallery(gallery: String): String =
+    sampleHtml.replace(
+      "</body>",
+      s"""<div class="product-info__gallery"><div class="image-gallery">$gallery</div></div></body>"""
+    )
+
   def spec = suite("Meileaf parser")(
-    test("extracts tea info from meileaf-shaped HTML") {
-      parseMeileafTea(sampleHtml, sampleUrl).map { info =>
+    test("extracts ordered full-size gallery URLs without placeholders, thumbnails or duplicates") {
+      val firstImage = "https://meileaf.com/uploaded/first.jpg?x=730&y=730"
+      val gallery =
+        s"""<img class="image-gallery__main image-gallery__main--active"
+           |     data-image-src="/uploaded/first.jpg?x=730&amp;y=730" src="$firstImage" />
+           |<img class="image-gallery__main" data-image-src="//cdn.meileaf.com/second.jpg"
+           |     src="/uploaded/resource-placeholder.jpg" />
+           |<img class="image-gallery__main" data-image-src="https://cdn.meileaf.com/third.webp"
+           |     src="/uploaded/resource-placeholder.jpg" />
+           |<img class="image-gallery__main" data-image-src="${firstImage.replace("&", "&amp;")}"
+           |     src="/uploaded/resource-placeholder.jpg" />
+           |<a class="image-gallery__thumbnail-link" href="#">
+           |  <img class="image-gallery__thumbnail-image" src="/uploaded/first-small.jpg" />
+           |</a>""".stripMargin
+      val html = withGallery(gallery).replace(
+        "</body>",
+        """<div class="image-gallery">
+          |  <img class="image-gallery__main" data-image-src="/unrelated.jpg" src="/unrelated.jpg" />
+          |</div></body>""".stripMargin
+      )
+      parseMeileafTea(html, sampleUrl).map { listing =>
         assertTrue(
-          info == TeaInfo(
+          listing.imageUrls.map(_.encode) ==
+            List(
+              firstImage,
+              "https://cdn.meileaf.com/second.jpg",
+              "https://cdn.meileaf.com/third.webp"
+            )
+        )
+      }
+    },
+    test("fails explicitly for empty, malformed or non-HTTP gallery image URLs") {
+      ZIO.foreach(List("", "https://[", "ftp://example.com/image.jpg")) { rawUrl =>
+        val gallery =
+          s"""<img class="image-gallery__main" data-image-src="$rawUrl" src="/fallback.jpg" />"""
+        parseMeileafTea(withGallery(gallery), sampleUrl).flip.map { error =>
+          assertTrue(error.message.contains("image"))
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("extracts tea info from meileaf-shaped HTML") {
+      parseMeileafTea(sampleHtml, sampleUrl).map { listing =>
+        assertTrue(
+          listing.info == TeaInfo(
             title = Title("Jade Star 9"),
             name = Name("2008 Bai Mu Dan and Shou Mei"),
             description = Description("N/A"),
@@ -81,14 +128,15 @@ object MeileafParserSpec extends ZIOSpecDefault:
             price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
-          )
+          ),
+          listing.imageUrls.isEmpty
         )
       }
     },
     test("recognizes a tea type within a contextual breadcrumb") {
       val html = sampleHtml.replace("White Tea", "Loose leaf (WHITE TEA)")
-      parseMeileafTea(html, sampleUrl).map { info =>
-        assertTrue(info.types == Set(TeaType.WhiteTea))
+      parseMeileafTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.types == Set(TeaType.WhiteTea))
       }
     },
     test("fails with ParseError when the tea type breadcrumb is ambiguous") {
@@ -109,7 +157,8 @@ object MeileafParserSpec extends ZIOSpecDefault:
           |  <h2 class="product-info__subtitle">N</h2>
           |  <dl class="product-detail"></dl>
           |</body></html>""".stripMargin
-      parseMeileafTea(html, sampleUrl).map { info =>
+      parseMeileafTea(html, sampleUrl).map { listing =>
+        val info = listing.info
         assertTrue(
           info.title == Title("T"),
           info.name == Name("N"),
@@ -159,11 +208,11 @@ object MeileafParserSpec extends ZIOSpecDefault:
         d <- parseMeileafTea(htmlWith("approx 1500m"), sampleUrl)
         e <- parseMeileafTea(htmlWith("no data"), sampleUrl)
       yield assertTrue(
-        a.elevation.contains(Elevation(900)),
-        b.elevation.contains(Elevation(1200)),
-        c.elevation.contains(Elevation(900)),
-        d.elevation.contains(Elevation(1500)),
-        e.elevation.isEmpty
+        a.info.elevation.contains(Elevation(900)),
+        b.info.elevation.contains(Elevation(1200)),
+        c.info.elevation.contains(Elevation(900)),
+        d.info.elevation.contains(Elevation(1500)),
+        e.info.elevation.isEmpty
       )
     },
     test("fails with ParseError when tea type breadcrumb is unknown") {

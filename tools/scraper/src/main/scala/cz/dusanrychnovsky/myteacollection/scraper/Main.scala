@@ -18,8 +18,8 @@ object Main extends ZIOAppDefault:
     parseArgs(args).flatMap {
       case CliResult.Parsed(CliArgs.SingleUrl(url, format)) =>
         for
-          info <- scrape(url)
-          _    <- Console.printLine(renderTeaInfo(info, format)).orDie
+          listing <- scrape(url)
+          _       <- Console.printLine(renderTeaInfo(listing.info, format)).orDie
         yield ()
       case CliResult.Parsed(CliArgs.Batch(rootDir)) =>
         scrapeBatch(rootDir)

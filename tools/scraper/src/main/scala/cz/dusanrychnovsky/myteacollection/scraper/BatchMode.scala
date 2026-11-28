@@ -97,25 +97,50 @@ private def existingTeaIds(rootDir: Path): IO[FileError, Set[BigInt]] =
   }.mapError(error => FileError(rootDir, error.getMessage))
 
 private def removeStaging(staging: Path): IO[FileError, Unit] =
-  ZIO
-    .attemptBlocking {
-      Files.deleteIfExists(staging.resolve("info.json"))
-      Files.deleteIfExists(staging)
-    }
-    .mapError(error => FileError(staging, error.getMessage))
-    .unit
+  removeStaging(
+    staging,
+    path =>
+      ZIO
+        .attemptBlocking(Files.deleteIfExists(path))
+        .mapError(error => FileError(path, error.getMessage))
+        .unit
+  )
+
+private[scraper] def removeStaging(
+  staging: Path,
+  delete: Path => IO[FileError, Unit]
+): IO[FileError, Unit] =
+  for
+    files <- ZIO
+      .attemptBlocking {
+        val stream = Files.newDirectoryStream(staging)
+        try stream.iterator().asScala.toList
+        finally stream.close()
+      }
+      .mapError(error => FileError(staging, error.getMessage))
+      .either
+    targets = files match
+      case Right(paths) => paths :+ staging
+      case Left(_)      => List(staging)
+    results <- ZIO.foreach(targets)(path => delete(path).either)
+    failures = files.fold(error => List(error), _ => Nil) ++
+      results.collect { case Left(error) => error }
+    _ <- ZIO
+      .fail(FileError(staging, failures.map(_.message).mkString("; ")))
+      .when(failures.nonEmpty)
+  yield ()
 
 private def publishTea(
   rootDir: Path,
   id: String,
-  info: TeaInfo,
+  listing: TeaListing,
   cleanup: Path => IO[FileError, Unit]
-): IO[FileError, Unit] =
+): ZIO[Client, FileError | ImageError, Unit] =
   val destination = rootDir.resolve(id)
   ZIO.acquireReleaseExitWith(
     ZIO
       .attemptBlocking(Files.createTempDirectory(rootDir, ".scraper-"))
-      .mapError(error => FileError(destination, error.getMessage))
+      .mapError[FileError | ImageError](error => FileError(destination, error.getMessage))
   ) { (staging, exit) =>
     exit match
       case Exit.Success(_) => ZIO.unit
@@ -125,34 +150,39 @@ private def publishTea(
           Console.printLineError(s"tea $id: staging cleanup failed: ${error.message}").orDie
         }
   } { staging =>
-    ZIO
-      .attemptBlocking {
-        Files.writeString(
-          staging.resolve("info.json"),
-          renderTeaInfo(info, OutputFormat.Json) + "\n",
-          UTF_8,
-          StandardOpenOption.CREATE_NEW
-        )
-        Files.move(staging, destination)
-        ()
-      }
-      .mapError(error => FileError(destination, error.getMessage))
+    for
+      _ <- ZIO
+        .attemptBlocking {
+          Files.writeString(
+            staging.resolve("info.json"),
+            renderTeaInfo(listing.info, OutputFormat.Json) + "\n",
+            UTF_8,
+            StandardOpenOption.CREATE_NEW
+          )
+        }
+        .mapError(error => FileError(destination, error.getMessage))
+      _ <- downloadImages(listing.imageUrls, staging)
+      _ <- ZIO
+        .attemptBlocking(Files.move(staging, destination))
+        .mapError(error => FileError(destination, error.getMessage))
+    yield ()
   }
 
 private def scrapeEntry(
   rootDir: Path,
   entry: IndexEntry,
   cleanup: Path => IO[FileError, Unit]
-): ZIO[Client, HttpError | ParseError | UnsupportedVendorError | FileError, Unit] =
+): ZIO[Client, HttpError | ParseError | UnsupportedVendorError | FileError | ImageError, Unit] =
   for
-    info <- scrape(entry.url)
+    listing <- scrape(entry.url)
+    info = listing.info
     _ <- Console
       .printLineError(
         s"warning: tea ${entry.id}: index title '${entry.title.value}' differs from scraped title '${info.title.value}'"
       )
       .orDie
       .when(entry.title != info.title)
-    _ <- publishTea(rootDir, entry.id, info, cleanup)
+    _ <- publishTea(rootDir, entry.id, listing, cleanup)
     _ <- Console.printLine(s"Scraped tea ${entry.id}: ${info.title.value}").orDie
   yield ()
 

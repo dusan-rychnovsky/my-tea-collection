@@ -2,6 +2,7 @@ package cz.dusanrychnovsky.myteacollection.scraper.parse
 
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
 
+import org.jsoup.Jsoup
 import zio.*
 import zio.http.URL
 import zio.test.*
@@ -31,11 +32,44 @@ object MeeteaParserSpec extends ZIOSpecDefault:
       |</html>
       |""".stripMargin
 
+  private def withGallery(gallery: String): String =
+    sampleHtml.replace(
+      "<div class=\"p-detail-inner\">",
+      gallery + "\n<div class=\"p-detail-inner\">"
+    )
+
   def spec = suite("Meetea parser")(
-    test("extracts tea info from meetea-shaped HTML") {
-      parseMeeteaTea(sampleHtml, sampleUrl).map { info =>
+    test("collects only nonempty labels without tea-type-specific exceptions") {
+      val html =
+        """<div class="p-short-description">
+          |  <p><strong>Other:</strong> value<br />
+          |    <strong>Empty:</strong> <br />
+          |    <strong>Druh podle zpracování:</strong> &#32;&#9;<br />
+          |    <strong>Druh:</strong><br />
+          |    <strong>No sibling:</strong></p>
+          |</div>""".stripMargin
+      ZIO.attempt(Jsoup.parse(html)).orDie.map { doc =>
+        assertTrue(parseLabels(doc) == Map("Other" -> "value"))
+      }
+    },
+    test("keeps missing cultivar and empty-primary harvest behavior unchanged") {
+      val html = sampleHtml
+        .replace("Trung Du – vypěstováno ze semínek", "")
+        .replace(
+          "<strong>Sklizeň:</strong>&nbsp;Březen 2026<br />",
+          "<strong>Sklizeň:</strong><br /><strong>Doba sklizně:</strong> 2014<br />"
+        )
+      parseMeeteaTea(html, sampleUrl).map { listing =>
         assertTrue(
-          info == TeaInfo(
+          listing.info.cultivar.isEmpty,
+          listing.info.season.contains(Season.Year(2014))
+        )
+      }
+    },
+    test("extracts tea info from meetea-shaped HTML") {
+      parseMeeteaTea(sampleHtml, sampleUrl).map { listing =>
+        assertTrue(
+          listing.info == TeaInfo(
             title = Title("Heritage Green 2026"),
             name = Name("Móc Câu Thái Nguyên 2026"),
             description = Description(
@@ -51,16 +85,74 @@ object MeeteaParserSpec extends ZIOSpecDefault:
             price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
-          )
+          ),
+          listing.imageUrls.isEmpty
         )
       }
+    },
+    test(
+      "extracts seven full-size gallery URLs once in order, without the large copy or thumbnails"
+    ) {
+      val imageUrls = (1 to 7).toList.map { index =>
+        s"https://cdn.myshoptet.com/usr/store.meetea.cz/user/shop/big/tea-$index.jpg?x=1024&y=768"
+      }
+      val thumbnails = (imageUrls :+ imageUrls.head).map { imageUrl =>
+        s"""<a class="p-thumbnail" href="${imageUrl.stripPrefix("https:").replace("&", "&amp;")}">
+           |  <img src="data:image/svg+xml,placeholder" data-src="/user/shop/related/small.jpg" />
+           |</a>""".stripMargin
+      }.mkString("\n")
+      val gallery =
+        s"""<div class="p-image">
+           |  <a class="p-main-image" href="${imageUrls.head.replace("x=1024", "x=2048")}">
+           |    <img src="${imageUrls.head}" />
+           |  </a>
+           |</div>
+           |<div class="p-thumbnails-inner">$thumbnails</div>""".stripMargin
+      parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+        assertTrue(listing.imageUrls.map(_.encode) == imageUrls)
+      }
+    },
+    test("extracts a single full-size image without thumbnails and resolves its relative URL") {
+      val gallery =
+        """<div class="p-image">
+          |  <a class="p-main-image" href="/user/shop/big/tea.jpg?x=1024&amp;y=768">
+          |    <img src="/user/shop/related/small.jpg" alt="" />
+          |  </a>
+          |</div>""".stripMargin
+      parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+        assertTrue(
+          listing.imageUrls.map(_.encode) ==
+            List("https://store.meetea.cz/user/shop/big/tea.jpg?x=1024&y=768")
+        )
+      }
+    },
+    test("excludes the no-images placeholder on either the shop or CDN host") {
+      val placeholders = List(
+        "/cms/img/common/missing_images/big.png",
+        "https://cdn.myshoptet.com/prj/dist/master/cms/img/common/missing_images/big.png"
+      )
+      ZIO.foreach(placeholders) { placeholder =>
+        val gallery =
+          s"""<a class="p-main-image" href="$placeholder"><img src="$placeholder" /></a>"""
+        parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+          assertTrue(listing.imageUrls.isEmpty)
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("fails explicitly for empty, malformed or non-HTTP image links") {
+      ZIO.foreach(List("", "https://[", "ftp://example.com/tea.jpg")) { rawUrl =>
+        val gallery = s"""<a class="p-main-image" href="$rawUrl"><img src="/tea.jpg" /></a>"""
+        parseMeeteaTea(withGallery(gallery), sampleUrl).flip.map { error =>
+          assertTrue(error.message.contains("image"))
+        }
+      }.map(_.reduce(_ && _))
     },
     test("parses the harvest year from Doba sklizně") {
       val html = sampleHtml
         .replace("Sklizeň:", "Doba sklizně:")
         .replace("Březen 2026", "2014")
-      parseMeeteaTea(html, sampleUrl).map { info =>
-        assertTrue(info.season.contains(Season.Year(2014)))
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.season.contains(Season.Year(2014)))
       }
     },
     test("prefers Sklizeň when both harvest labels are present") {
@@ -68,21 +160,75 @@ object MeeteaParserSpec extends ZIOSpecDefault:
         "<strong>Sklizeň:</strong>",
         "<strong>Doba sklizně:</strong> 2014<br /><strong>Sklizeň:</strong>"
       )
-      parseMeeteaTea(html, sampleUrl).map { info =>
-        assertTrue(info.season.contains(Season.MonthOfYear(Month.March, 2026)))
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.season.contains(Season.MonthOfYear(Month.March, 2026)))
       }
     },
     test("leaves season empty when neither harvest label is present") {
       val html = sampleHtml.replace("<strong>Sklizeň:</strong>&nbsp;Březen 2026<br />", "")
-      parseMeeteaTea(html, sampleUrl).map { info =>
-        assertTrue(info.season.isEmpty)
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.season.isEmpty)
       }
     },
     test("recognizes shu puer within a contextual tea type label") {
       val html = sampleHtml.replace("Zelený čaj", "Tmavý čaj (Shu Puer)")
-      parseMeeteaTea(html, sampleUrl).map { info =>
-        assertTrue(info.types == Set(TeaType.ShuPuerh))
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.types == Set(TeaType.ShuPuerh))
       }
+    },
+    test("recognizes Sheng Puer under the shorter Druh label") {
+      val html = sampleHtml
+        .replace("Druh podle zpracování:", "Druh:")
+        .replace("Zelený čaj", "Zrající čaj (Sheng Puer)")
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.types == Set(TeaType.ShengPuerh))
+      }
+    },
+    test(
+      "prefers Druh podle zpracování and does not hide an invalid value with the shorter label"
+    ) {
+      val html = sampleHtml.replace(
+        "<strong>Druh podle zpracování:</strong>",
+        "<strong>Druh:</strong> Sheng Puer<br /><strong>Druh podle zpracování:</strong>"
+      )
+      for
+        listing <- parseMeeteaTea(html, sampleUrl)
+        error   <- parseMeeteaTea(html.replace("Zelený čaj", "Mystery"), sampleUrl).flip
+      yield assertTrue(
+        listing.info.types == Set(TeaType.GreenTea),
+        error == ParseError("unknown tea type: Mystery")
+      )
+    },
+    test("uses the shorter tea-type label when the primary value is empty or missing text") {
+      val html = sampleHtml.replace(
+        "<strong>Druh podle zpracování:</strong>",
+        "<strong>Druh:</strong> Sheng Puer<br /><strong>Druh podle zpracování:</strong>"
+      )
+      val cases = List(
+        html.replace("Zelený čaj", ""),
+        html.replace("Zelený čaj", " \t "),
+        html.replace(
+          "<strong>Druh podle zpracování:</strong> Zelený čaj",
+          "<strong>Druh podle zpracování:</strong><br />"
+        )
+      )
+      ZIO.foreach(cases) { page =>
+        parseMeeteaTea(page, sampleUrl).map { listing =>
+          assertTrue(listing.info.types == Set(TeaType.ShengPuerh))
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("fails when neither tea-type label has a nonempty value") {
+      val missing = sampleHtml.replace("<strong>Druh podle zpracování:</strong> Zelený čaj", "")
+      val empty = sampleHtml.replace(
+        "<strong>Druh podle zpracování:</strong> Zelený čaj",
+        "<strong>Druh podle zpracování:</strong><br /><strong>Druh:</strong> "
+      )
+      ZIO.foreach(List(missing, empty)) { html =>
+        parseMeeteaTea(html, sampleUrl).flip.map { error =>
+          assertTrue(error == ParseError("missing or empty label: Druh podle zpracování or Druh"))
+        }
+      }.map(_.reduce(_ && _))
     },
     test("fails with ParseError when the tea type label is ambiguous") {
       val html = sampleHtml.replace("Zelený čaj", "Zelený čaj / Oolong")
@@ -91,9 +237,9 @@ object MeeteaParserSpec extends ZIOSpecDefault:
       }
     },
     test("ignores unknown <strong> labels (besides Druh podle zpracování)") {
-      parseMeeteaTea(sampleHtml, sampleUrl).map { info =>
+      parseMeeteaTea(sampleHtml, sampleUrl).map { listing =>
         assertTrue(
-          info.season.contains(Season.MonthOfYear(Month.March, 2026))
+          listing.info.season.contains(Season.MonthOfYear(Month.March, 2026))
         )
       }
     },

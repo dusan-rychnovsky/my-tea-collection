@@ -29,7 +29,9 @@ private val batchOption =
   Options
     .directory("batch", Exists.Yes)
     .optional
-    .??("Scrape missing teas from this directory's index.txt into JSON files.")
+    .??(
+      "Scrape missing teas from this directory's index.txt into JSON files and download their images."
+    )
 
 private val urlArgument =
   Args

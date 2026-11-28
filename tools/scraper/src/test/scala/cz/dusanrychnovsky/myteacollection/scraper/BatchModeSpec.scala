@@ -1,5 +1,7 @@
 package cz.dusanrychnovsky.myteacollection.scraper
 
+import cz.dusanrychnovsky.myteacollection.scraper.render.*
+
 import zio.*
 import zio.http.*
 import zio.json.*
@@ -14,6 +16,8 @@ object BatchModeSpec extends ZIOSpecDefault:
 
   private def url(slug: String): String = s"https://meileaf.com/tea/$slug/"
 
+  private def meeteaUrl(slug: String): String = s"https://store.meetea.cz/shu-puer/$slug/"
+
   private def page(title: String): String =
     s"""<html><body>
        |  <ol itemtype="https://schema.org/BreadcrumbList">
@@ -26,14 +30,51 @@ object BatchModeSpec extends ZIOSpecDefault:
        |  <dl class="product-detail"></dl>
        |</body></html>""".stripMargin
 
+  private def meeteaPage(title: String, imageUrls: List[String]): String =
+    val main = imageUrls.headOption
+      .getOrElse("/cms/img/common/missing_images/big.png")
+      .replace("&", "&amp;")
+    val thumbnails =
+      if imageUrls.size <= 1 then ""
+      else
+        imageUrls.map { imageUrl =>
+          s"""<a class="p-thumbnail" href="${imageUrl.replace("&", "&amp;")}">
+           |  <img src="data:image/svg+xml,placeholder" data-src="/user/shop/related/small.jpg" />
+           |</a>""".stripMargin
+        }.mkString("\n")
+    s"""<html><body>
+       |  <div class="p-detail">
+       |    <meta itemprop="name" content="$title" />
+       |    <div class="p-image"><a class="p-main-image" href="$main"><img src="$main" /></a></div>
+       |    <div class="p-thumbnails-inner">$thumbnails</div>
+       |    <div class="p-short-description">
+       |      <p><span>Sample name</span></p>
+       |      <p><span>Sample description</span></p>
+       |      <p><strong>Druh podle zpracování:</strong> Shu Puer</p>
+       |    </div>
+       |  </div>
+       |</body></html>""".stripMargin
+
+  private val imageBytes = Chunk[Byte](0, -1, 127, -128)
+
+  private def imageResponse(mediaType: MediaType, bytes: Chunk[Byte]): Response =
+    Response(headers = Headers(Header.ContentType(mediaType)), body = Body.fromChunk(bytes))
+
   private def respond(
     rawUrl: String,
     html: String,
     requests: Ref[List[String]]
   ): URIO[TestClient, Unit] =
+    respond(rawUrl, Response(body = Body.fromString(html)), requests)
+
+  private def respond(
+    rawUrl: String,
+    response: Response,
+    requests: Ref[List[String]]
+  ): URIO[TestClient, Unit] =
     TestClient.addRoute(
       RoutePattern(Method.GET, URL.decode(rawUrl).toOption.get.path) ->
-        handler(requests.update(_ :+ rawUrl).as(Response(body = Body.fromString(html))))
+        handler(requests.update(_ :+ rawUrl).as(response))
     )
 
   private def temporaryRoot: ZIO[Scope, Throwable, FilePath] =
@@ -53,6 +94,9 @@ object BatchModeSpec extends ZIOSpecDefault:
   private def read(path: FilePath): Task[String] =
     ZIO.attemptBlocking(Files.readString(path, UTF_8))
 
+  private def readBytes(path: FilePath): Task[Chunk[Byte]] =
+    ZIO.attemptBlocking(Chunk.fromArray(Files.readAllBytes(path)))
+
   private def rootEntries(root: FilePath): Task[Set[String]] =
     ZIO.attemptBlocking {
       val stream = Files.list(root)
@@ -61,6 +105,303 @@ object BatchModeSpec extends ZIOSpecDefault:
     }
 
   def spec = suite("Batch filesystem and HTTP integration")(
+    test("downloads Mei Leaf's full-size gallery images into numbered files") {
+      ZIO.scoped {
+        val productUrl = url("gallery")
+        val imageUrls = List(
+          "https://meileaf.com/uploaded/first.jpg",
+          "https://meileaf.com/uploaded/second.jpg?size=large"
+        )
+        val gallery =
+          s"""<div class="product-info__gallery"><div class="image-gallery">
+             |  <img class="image-gallery__main image-gallery__main--active"
+             |       data-image-src="/uploaded/first.jpg" src="${imageUrls.head}" />
+             |  <img class="image-gallery__main" data-image-src="/uploaded/second.jpg?size=large"
+             |       src="/uploaded/resource-placeholder.jpg" />
+             |  <a class="image-gallery__thumbnail-link" href="#">
+             |    <img class="image-gallery__thumbnail-image" src="/uploaded/first-small.jpg" />
+             |  </a>
+             |</div></div>""".stripMargin
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          _        <- write(root.resolve("index.txt"), s"01 Gallery Tea $productUrl\n")
+          _ <- respond(
+            productUrl,
+            page("Gallery Tea").replace("</body>", gallery + "</body>"),
+            requests
+          )
+          _ <- respond(
+            imageUrls.head,
+            imageResponse(MediaType.image.jpeg, imageBytes :+ 1.toByte),
+            requests
+          )
+          _ <- respond(
+            imageUrls(1),
+            imageResponse(MediaType.image.png, imageBytes :+ 2.toByte),
+            requests
+          )
+          _         <- Main.program(Chunk("--batch", root.toString))
+          first     <- readBytes(root.resolve("01").resolve("01.jpeg"))
+          second    <- readBytes(root.resolve("01").resolve("02.png"))
+          filenames <- rootEntries(root.resolve("01"))
+          names     <- rootEntries(root)
+          requested <- requests.get
+        yield assertTrue(
+          first == (imageBytes :+ 1.toByte),
+          second == (imageBytes :+ 2.toByte),
+          filenames == Set("info.json", "01.jpeg", "02.png"),
+          names == Set("index.txt", "01"),
+          requested == List(productUrl) ++ imageUrls
+        )
+      }
+    },
+    test("downloads seven, one or no images with ordered names and the response's image format") {
+      ZIO.scoped {
+        val manyUrl = meeteaUrl("seven-images")
+        val oneUrl  = meeteaUrl("one-image")
+        val noneUrl = meeteaUrl("no-images")
+        val imageUrls = (1 to 7).toList.map { index =>
+          s"https://cdn.myshoptet.com/usr/store.meetea.cz/user/shop/big/tea-$index.jpg?x=1024&y=768"
+        }
+        val singleImageUrl = "https://cdn.myshoptet.com/single-image?size=large"
+        val formats = List(
+          MediaType.image.jpeg -> "jpeg",
+          MediaType.image.png  -> "png",
+          MediaType.image.webp -> "webp"
+        )
+        val expectedNames = imageUrls.indices.map { index =>
+          f"${index + 1}%02d.${formats(index % formats.size)._2}"
+        }.toSet + "info.json"
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          _ <- write(
+            root.resolve("index.txt"),
+            s"01 Seven Images $manyUrl\n02 One Image $oneUrl\n03 No Images $noneUrl\n"
+          )
+          _ <- respond(manyUrl, meeteaPage("Seven Images", imageUrls), requests)
+          _ <- ZIO.foreachDiscard(imageUrls.zipWithIndex) { (imageUrl, index) =>
+            respond(
+              imageUrl,
+              imageResponse(formats(index % formats.size)._1, imageBytes :+ index.toByte),
+              requests
+            )
+          }
+          _ <- respond(oneUrl, meeteaPage("One Image", List(singleImageUrl)), requests)
+          _ <- respond(singleImageUrl, imageResponse(MediaType.image.png, imageBytes), requests)
+          _ <- respond(noneUrl, meeteaPage("No Images", Nil), requests)
+          _ <- Main.program(Chunk("--batch", root.toString))
+          manyNames <- rootEntries(root.resolve("01"))
+          oneNames  <- rootEntries(root.resolve("02"))
+          noneNames <- rootEntries(root.resolve("03"))
+          contents <- ZIO.foreach(imageUrls.zipWithIndex) { (_, index) =>
+            val filename = f"${index + 1}%02d.${formats(index % formats.size)._2}"
+            readBytes(root.resolve("01").resolve(filename)).map { bytes =>
+              assertTrue(bytes == (imageBytes :+ index.toByte))
+            }
+          }
+          singleBytes <- readBytes(root.resolve("02").resolve("01.png"))
+          json        <- read(root.resolve("01").resolve("info.json"))
+          _           <- Main.program(Chunk("--batch", root.toString))
+          requested   <- requests.get
+          names       <- rootEntries(root)
+        yield contents.reduce(_ && _) && assertTrue(
+          manyNames == expectedNames,
+          oneNames == Set("info.json", "01.png"),
+          noneNames == Set("info.json"),
+          singleBytes == imageBytes,
+          names == Set("index.txt", "01", "02", "03"),
+          requested == List(manyUrl) ++ imageUrls ++ List(oneUrl, singleImageUrl, noneUrl),
+          json.fromJson[Map[String, Json]].exists(fields =>
+            fields.get("title").contains(Json.Str("Seven Images")) && !fields.contains("imageUrls")
+          )
+        )
+      }
+    },
+    test("single-URL mode renders only tea info without downloading gallery images") {
+      val productUrl = meeteaUrl("single-mode")
+      val imageUrl   = "https://cdn.myshoptet.com/single-mode.jpg"
+      for
+        requests  <- Ref.make(List.empty[String])
+        _         <- respond(productUrl, meeteaPage("Single Mode", List(imageUrl)), requests)
+        _         <- Main.program(Chunk(productUrl))
+        _         <- Main.program(Chunk("--format=text", productUrl))
+        requested <- requests.get
+        output    <- TestConsole.output
+      yield assertTrue(
+        requested == List(productUrl, productUrl),
+        output.size == 2,
+        output.headOption.exists(_.fromJson[Map[String, Json]].exists(fields =>
+          fields.get("title").contains(Json.Str("Single Mode")) && !fields.contains("imageUrls")
+        )),
+        output.lastOption.exists(_.startsWith("title: Single Mode\n")),
+        output.forall(line => !line.contains(imageUrl))
+      )
+    },
+    test(
+      "image HTTP failures remove partial files, continue the batch and leave the tea retryable"
+    ) {
+      ZIO.scoped {
+        val brokenUrl = meeteaUrl("image-failure")
+        val goodUrl   = url("after-image-failure")
+        val imageUrls =
+          (1 to 3).toList.map(index => s"https://cdn.myshoptet.com/failure-$index.jpg")
+        for
+          root      <- temporaryRoot
+          requests  <- Ref.make(List.empty[String])
+          failImage <- Ref.make(true)
+          _ <- write(
+            root.resolve("index.txt"),
+            s"01 Broken Images $brokenUrl\n02 Good Tea $goodUrl\n"
+          )
+          _ <- respond(brokenUrl, meeteaPage("Broken Images", imageUrls), requests)
+          _ <- respond(imageUrls.head, imageResponse(MediaType.image.jpeg, imageBytes), requests)
+          _ <- TestClient.addRoute(
+            RoutePattern(Method.GET, URL.decode(imageUrls(1)).toOption.get.path) ->
+              handler(
+                requests.update(_ :+ imageUrls(1)) *>
+                  failImage.get.map { failing =>
+                    if failing then
+                      Response(status = Status.NotFound, body = Body.fromString("missing"))
+                    else imageResponse(MediaType.image.png, imageBytes)
+                  }
+              )
+          )
+          _     <- respond(imageUrls(2), imageResponse(MediaType.image.webp, imageBytes), requests)
+          _     <- respond(goodUrl, page("Good Tea"), requests)
+          error <- Main.program(Chunk("--batch", root.toString)).flip
+          failedNames   <- rootEntries(root)
+          firstRequests <- requests.get
+          errors        <- TestConsole.outputErr
+          goodBefore    <- read(root.resolve("02").resolve("info.json"))
+          _             <- failImage.set(false)
+          _             <- Main.program(Chunk("--batch", root.toString))
+          retriedNames  <- rootEntries(root.resolve("01"))
+          goodAfter     <- read(root.resolve("02").resolve("info.json"))
+          requested     <- requests.get
+        yield assertTrue(
+          error == BatchError(List("01")),
+          failedNames == Set("index.txt", "02"),
+          firstRequests == List(brokenUrl, imageUrls.head, imageUrls(1), goodUrl),
+          errors.mkString.contains(s"tea 01: image download failed at '${imageUrls(1)}': HTTP 404"),
+          retriedNames == Set("info.json", "01.jpeg", "02.png", "03.webp"),
+          goodAfter == goodBefore,
+          requested == firstRequests ++ List(brokenUrl) ++ imageUrls
+        )
+      }
+    },
+    test(
+      "rejects missing, non-image and unsupported image Content-Types without publishing folders"
+    ) {
+      ZIO.scoped {
+        val badResponses = List(
+          Response(body = Body.fromChunk(imageBytes)),
+          imageResponse(MediaType.text.html, imageBytes),
+          Response(
+            headers = Headers(Header.Custom("Content-Type", "image/x-unknown")),
+            body = Body.fromChunk(imageBytes)
+          )
+        )
+        val goodUrl = url("after-invalid-images")
+        val cases = badResponses.zipWithIndex.map { (response, index) =>
+          val id = f"${index + 1}%02d"
+          (
+            id,
+            meeteaUrl(s"invalid-image-$id"),
+            s"https://cdn.myshoptet.com/invalid-$id.jpg",
+            response
+          )
+        }
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          _ <- write(
+            root.resolve("index.txt"),
+            cases.map { (id, productUrl, _, _) => s"$id Invalid $id $productUrl" }.mkString("\n") +
+              s"\n04 Good Tea $goodUrl\n"
+          )
+          _ <- ZIO.foreachDiscard(cases) { (id, productUrl, imageUrl, response) =>
+            respond(productUrl, meeteaPage(s"Invalid $id", List(imageUrl)), requests) *>
+              respond(imageUrl, response, requests)
+          }
+          _         <- respond(goodUrl, page("Good Tea"), requests)
+          error     <- Main.program(Chunk("--batch", root.toString)).flip
+          names     <- rootEntries(root)
+          errors    <- TestConsole.outputErr
+          requested <- requests.get
+        yield assertTrue(
+          error == BatchError(List("01", "02", "03")),
+          names == Set("index.txt", "04"),
+          errors.mkString.contains("Content-Type: <missing>"),
+          errors.mkString.contains("Content-Type: text/html"),
+          errors.mkString.contains("Content-Type: image/x-unknown"),
+          requested == cases.flatMap { (_, productUrl, imageUrl, _) =>
+            List(productUrl, imageUrl)
+          } :+ goodUrl
+        )
+      }
+    },
+    test(
+      "staging cleanup attempts every file and the folder even when an image cannot be deleted"
+    ) {
+      ZIO.scoped {
+        for
+          root    <- temporaryRoot
+          staging <- ZIO.attemptBlocking(Files.createDirectory(root.resolve(".scraper-cleanup")))
+          locked = staging.resolve("01.jpg")
+          other  = staging.resolve("02.png")
+          json   = staging.resolve("info.json")
+          _        <- write(locked, "locked image")
+          _        <- write(other, "other image")
+          _        <- write(json, "{}")
+          attempts <- Ref.make(List.empty[FilePath])
+          error <- removeStaging(
+            staging,
+            path =>
+              for
+                _ <- attempts.update(_ :+ path)
+                _ <-
+                  if path == locked then ZIO.fail(FileError(path, "simulated locked image"))
+                  else
+                    ZIO
+                      .attemptBlocking(Files.deleteIfExists(path))
+                      .mapError(error => FileError(path, error.getMessage))
+                      .unit
+              yield ()
+          ).flip
+          attempted <- attempts.get
+          remaining <- rootEntries(staging)
+        yield assertTrue(
+          attempted.toSet == Set(locked, other, json, staging),
+          remaining == Set("01.jpg"),
+          error.path == staging,
+          error.reason.contains("simulated locked image"),
+          error.reason.contains(locked.toString)
+        )
+      }
+    },
+    test("image rendering reports write errors without replacing an existing image file") {
+      ZIO.scoped {
+        val rawUrl   = "https://cdn.myshoptet.com/write-failure.jpg"
+        val imageUrl = URL.decode(rawUrl).toOption.get
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          path = root.resolve("01.jpeg")
+          _         <- write(path, "existing image")
+          _         <- respond(rawUrl, imageResponse(MediaType.image.jpeg, imageBytes), requests)
+          error     <- downloadImages(List(imageUrl), root).flip
+          unchanged <- read(path)
+          names     <- rootEntries(root)
+        yield assertTrue(
+          error.url == imageUrl,
+          error.reason.contains(s"cannot write '$path'"),
+          unchanged == "existing image",
+          names == Set("01.jpeg")
+        )
+      }
+    },
     test(
       "scrapes every missing ID in index order, writes JSON, and leaves existing folders untouched"
     ) {
@@ -118,23 +459,25 @@ object BatchModeSpec extends ZIOSpecDefault:
       "continues after vendor, parsing and write failures, and failed teas can be retried"
     ) {
       ZIO.scoped {
-        val brokenUrl    = url("broken")
-        val firstGoodUrl = url("good-one")
-        val collisionUrl = url("collision")
-        val lastGoodUrl  = url("good-two")
-        val failedIds    = List("01", "03", "06")
+        val brokenUrl         = url("broken")
+        val firstGoodUrl      = url("good-one")
+        val collisionUrl      = meeteaUrl("collision")
+        val collisionImageUrl = "https://cdn.myshoptet.com/collision.jpg"
+        val lastGoodUrl       = url("good-two")
+        val failedIds         = List("01", "03", "06")
         for
           root <- temporaryRoot
           _ <- write(
             root.resolve("index.txt"),
             s"01 Broken $brokenUrl\n02 Good One $firstGoodUrl\n03 Unknown https://example.com/tea\n06 Collision $collisionUrl\n07 Good Two $lastGoodUrl\n"
           )
-          _         <- write(root.resolve("06"), "do not replace")
-          requests  <- Ref.make(List.empty[String])
-          _         <- respond(brokenUrl, "<html></html>", requests)
-          _         <- respond(firstGoodUrl, page("Good One"), requests)
-          _         <- respond(collisionUrl, page("Collision"), requests)
-          _         <- respond(lastGoodUrl, page("Good Two"), requests)
+          _        <- write(root.resolve("06"), "do not replace")
+          requests <- Ref.make(List.empty[String])
+          _        <- respond(brokenUrl, "<html></html>", requests)
+          _        <- respond(firstGoodUrl, page("Good One"), requests)
+          _ <- respond(collisionUrl, meeteaPage("Collision", List(collisionImageUrl)), requests)
+          _ <- respond(collisionImageUrl, imageResponse(MediaType.image.jpeg, imageBytes), requests)
+          _ <- respond(lastGoodUrl, page("Good Two"), requests)
           err       <- Main.program(Chunk("--batch", root.toString)).flip
           names     <- rootEntries(root)
           first     <- read(root.resolve("02").resolve("info.json"))
@@ -160,7 +503,7 @@ object BatchModeSpec extends ZIOSpecDefault:
           err == BatchError(failedIds),
           names == Set("index.txt", "02", "06", "07"),
           collision == "do not replace",
-          requested == List(brokenUrl, firstGoodUrl, collisionUrl, lastGoodUrl),
+          requested == List(brokenUrl, firstGoodUrl, collisionUrl, collisionImageUrl, lastGoodUrl),
           failedIds.forall(id => errors.mkString.contains(s"tea $id:")),
           errors.mkString.contains("product-info__title"),
           errors.mkString.contains("no vendor registered for host: example.com"),

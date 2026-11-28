@@ -9,7 +9,7 @@ import zio.http.*
 final case class UnsupportedVendorError(host: String) extends ScraperError:
   def message: String = s"no vendor registered for host: $host"
 
-def scrape(url: URL): ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaInfo] =
+def scrape(url: URL): ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaListing] =
   url.host match
     case Some("meileaf.com")     => fetch(url).flatMap(parseMeileafTea(_, url))
     case Some("store.meetea.cz") => fetch(url).flatMap(parseMeeteaTea(_, url))
