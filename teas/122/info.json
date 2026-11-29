@@ -11,5 +11,5 @@
   "elevation": "N/A",
   "price": "7.5",
   "brewingInstructions": "6g/100ml, 95°C, 18s-25s-120s",
-  "inStock": true
+  "inStock": false
 }
