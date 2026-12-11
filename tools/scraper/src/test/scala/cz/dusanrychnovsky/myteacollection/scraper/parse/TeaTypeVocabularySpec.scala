@@ -13,6 +13,12 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
     test("looks up a Czech label") {
       assertTrue(lookupTeaType("Zelený čaj").contains(TeaType.GreenTea))
     },
+    test("recognizes raw puerh as Sheng Puerh, including Mei Leaf's contextual label") {
+      assertTrue(
+        lookupTeaType("raw puerh").contains(TeaType.ShengPuerh),
+        lookupTeaType("Raw PuErh Tea").contains(TeaType.ShengPuerh)
+      )
+    },
     test("is case insensitive") {
       assertTrue(
         lookupTeaType("green tea").contains(TeaType.GreenTea),
@@ -33,7 +39,7 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
       assertTrue(
         lookupTeaType("Green Tea / zelený čaj / GREEN TEA").contains(TeaType.GreenTea),
         lookupTeaType("Shu Puer / Shu Puerh").contains(TeaType.ShuPuerh),
-        lookupTeaType("Sheng Puer / SHENG PUERH").contains(TeaType.ShengPuerh)
+        lookupTeaType("Sheng Puer / SHENG PUERH / Raw PuErh").contains(TeaType.ShengPuerh)
       )
     },
     test("rejects labels naming distinct tea types") {

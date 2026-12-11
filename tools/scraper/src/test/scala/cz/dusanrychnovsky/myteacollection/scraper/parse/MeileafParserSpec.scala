@@ -139,6 +139,12 @@ object MeileafParserSpec extends ZIOSpecDefault:
         assertTrue(listing.info.types == Set(TeaType.WhiteTea))
       }
     },
+    test("recognizes the Raw PuErh Tea breadcrumb as Sheng Puerh") {
+      val html = sampleHtml.replace("White Tea", "Raw PuErh Tea")
+      parseMeileafTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.types == Set(TeaType.ShengPuerh))
+      }
+    },
     test("fails with ParseError when the tea type breadcrumb is ambiguous") {
       val html = sampleHtml.replace("White Tea", "White Tea / Oolong")
       parseMeileafTea(html, sampleUrl).flip.map { err =>
