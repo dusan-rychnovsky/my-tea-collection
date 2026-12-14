@@ -38,7 +38,46 @@ object MeeteaParserSpec extends ZIOSpecDefault:
       gallery + "\n<div class=\"p-detail-inner\">"
     )
 
+  private def descriptionPage(description: String, separator: String): String =
+    s"""<html><body>
+       |  <div class="p-detail">
+       |    <meta itemprop="name" content="Sample tea" />
+       |    <div class="p-short-description">
+       |      <p><span>Sample name</span></p>
+       |      $description
+       |      $separator
+       |      <p><strong>Druh:</strong> Zelený čaj</p>
+       |      <hr />
+       |      <p>Not part of the description.</p>
+       |    </div>
+       |  </div>
+       |</body></html>""".stripMargin
+
   def spec = suite("Meetea parser")(
+    test("joins all description paragraphs and normalizes whitespace without including metadata") {
+      val whitespace = "\r\n\t\u00a0"
+      val description =
+        s"""<p><span> First${whitespace}paragraph </span><span>with <strong>bold</strong> text.</span></p>
+           |<p> Second paragraph <strong>continues</strong><br />here.${whitespace}Last line. </p>""".stripMargin
+      ZIO.foreach(List("<hr />", "")) { separator =>
+        parseMeeteaTea(descriptionPage(description, separator), sampleUrl).map { listing =>
+          assertTrue(
+            listing.info.description == Description(
+              "First paragraph with bold text. Second paragraph continues here. Last line."
+            ),
+            listing.info.name == Name("Sample name"),
+            listing.info.types == Set(TeaType.GreenTea)
+          )
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("fails explicitly when the description is missing or whitespace-only") {
+      ZIO.foreach(List("", "<p> \r\n\t&nbsp;<br /></p>")) { description =>
+        parseMeeteaTea(descriptionPage(description, "<hr />"), sampleUrl).flip.map { error =>
+          assertTrue(error.message.contains("p-short-description"))
+        }
+      }.map(_.reduce(_ && _))
+    },
     test("collects only nonempty labels without tea-type-specific exceptions") {
       val html =
         """<div class="p-short-description">

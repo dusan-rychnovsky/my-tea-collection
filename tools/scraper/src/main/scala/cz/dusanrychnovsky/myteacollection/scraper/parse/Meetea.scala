@@ -23,6 +23,25 @@ private def getTeaType(labels: Map[String, String]): IO[ParseError, TeaType] =
     teaType <- resolveTeaType(teaTypeVal)
   yield teaType
 
+private def parseDescription(doc: Document): IO[ParseError, String] =
+  parseElement(
+    doc,
+    "div.p-short-description",
+    block =>
+      Some(
+        block.children.asScala
+          .dropWhile(_.tagName != "p")
+          .drop(1)
+          .takeWhile(element =>
+            element.tagName == "p" &&
+              !element.select("strong").asScala.exists(_.text.trim.endsWith(":"))
+          )
+          .map(_.text)
+          .mkString(" ")
+          .replaceAll("(?U)\\s+", " ")
+      )
+  )
+
 private def parseImageUrls(doc: Document): IO[ParseError, List[URL]] =
   val thumbnails = doc.select("div.p-detail a.p-thumbnail")
   val links =
@@ -36,7 +55,7 @@ def parseMeeteaTea(html: String, url: URL): IO[ParseError, TeaListing] =
     doc         <- ZIO.attempt(Jsoup.parse(html, url.encode)).orDie
     title       <- parseAttributeText(doc, "div.p-detail meta[itemprop=name]", "content")
     name        <- parseElementText(doc, "div.p-short-description p:first-of-type span")
-    description <- parseElementText(doc, "div.p-short-description p:nth-of-type(2) span")
+    description <- parseDescription(doc)
     labels = parseLabels(doc)
     teaType   <- getTeaType(labels)
     imageUrls <- parseImageUrls(doc)
