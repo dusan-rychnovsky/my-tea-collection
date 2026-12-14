@@ -32,10 +32,25 @@ object MeeteaParserSpec extends ZIOSpecDefault:
       |</html>
       |""".stripMargin
 
-  private def withGallery(gallery: String): String =
+  private def withProductContent(content: String): String =
     sampleHtml.replace(
       "<div class=\"p-detail-inner\">",
-      gallery + "\n<div class=\"p-detail-inner\">"
+      content + "\n<div class=\"p-detail-inner\">"
+    )
+
+  private def pricePage(price: String): String =
+    withProductContent(
+      s"""<select data-parameter-name="Balení" data-parameter-id="42">
+         |  <option value="50">357 g cake</option>
+         |  <option value="32">50 g loose tea</option>
+         |  <option value="71">25 g loose tea</option>
+         |</select>
+         |<strong class="price-final">
+         |  <span class="price-final-holder 42-50">9600 Kč</span>
+         |  <span class="price-final-holder no-display 42-32">$price</span>
+         |  <span class="price-final-holder 42-71">740 Kč</span>
+         |  <span class="price-final-holder default-variant">od 444 Kč</span>
+         |</strong>""".stripMargin
     )
 
   private def descriptionPage(description: String, separator: String): String =
@@ -54,6 +69,44 @@ object MeeteaParserSpec extends ZIOSpecDefault:
        |</body></html>""".stripMargin
 
   def spec = suite("Meetea parser")(
+    test("uses the 50 g package's price to calculate an exact CZK-per-gram domain value") {
+      val cases = List(
+        "1\u00a0480,00 Kč" -> "29.6",
+        "1341.0798 Kč"     -> "26.821596",
+        "500 Kč"           -> "10",
+        "0 Kč"             -> "0"
+      )
+      ZIO.foreach(cases) { (packagePrice, expected) =>
+        parseMeeteaTea(pricePage(packagePrice), sampleUrl).map { listing =>
+          assertTrue(listing.info.pricePerGram.map(_.value).contains(BigDecimal(expected)))
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("leaves price absent when no 50 g package exists, rather than choosing another size") {
+      val html = pricePage("1480 Kč").replace("50 g loose tea", "150 g loose tea")
+      parseMeeteaTea(html, sampleUrl).map { listing =>
+        assertTrue(listing.info.pricePerGram.isEmpty)
+      }
+    },
+    test("fails explicitly for invalid or ambiguous 50 g package prices") {
+      val cases = List(
+        pricePage("unknown Kč"),
+        pricePage("1480 EUR"),
+        pricePage("-50 Kč"),
+        pricePage(""),
+        pricePage("1480 Kč").replace("""data-parameter-id="42"""", """data-parameter-id="""""),
+        pricePage("1480 Kč").replace("42-32", "42-99"),
+        pricePage("1480 Kč").replace(
+          """<option value="32">50 g loose tea</option>""",
+          """<option value="32">50 g loose tea</option><option value="33">50 g boxed tea</option>"""
+        )
+      )
+      ZIO.foreach(cases) { html =>
+        parseMeeteaTea(html, sampleUrl).flip.map { error =>
+          assertTrue(error.message.contains("50 g"))
+        }
+      }.map(_.reduce(_ && _))
+    },
     test("joins all description paragraphs and normalizes whitespace without including metadata") {
       val whitespace = "\r\n\t\u00a0"
       val description =
@@ -121,7 +174,6 @@ object MeeteaParserSpec extends ZIOSpecDefault:
             cultivar = Some("Trung Du – vypěstováno ze semínek"),
             origin = Some(Location("Vietnam", "Thái Nguyên")),
             elevation = None,
-            price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
           ),
@@ -147,7 +199,7 @@ object MeeteaParserSpec extends ZIOSpecDefault:
            |  </a>
            |</div>
            |<div class="p-thumbnails-inner">$thumbnails</div>""".stripMargin
-      parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+      parseMeeteaTea(withProductContent(gallery), sampleUrl).map { listing =>
         assertTrue(listing.imageUrls.map(_.encode) == imageUrls)
       }
     },
@@ -158,7 +210,7 @@ object MeeteaParserSpec extends ZIOSpecDefault:
           |    <img src="/user/shop/related/small.jpg" alt="" />
           |  </a>
           |</div>""".stripMargin
-      parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+      parseMeeteaTea(withProductContent(gallery), sampleUrl).map { listing =>
         assertTrue(
           listing.imageUrls.map(_.encode) ==
             List("https://store.meetea.cz/user/shop/big/tea.jpg?x=1024&y=768")
@@ -173,7 +225,7 @@ object MeeteaParserSpec extends ZIOSpecDefault:
       ZIO.foreach(placeholders) { placeholder =>
         val gallery =
           s"""<a class="p-main-image" href="$placeholder"><img src="$placeholder" /></a>"""
-        parseMeeteaTea(withGallery(gallery), sampleUrl).map { listing =>
+        parseMeeteaTea(withProductContent(gallery), sampleUrl).map { listing =>
           assertTrue(listing.imageUrls.isEmpty)
         }
       }.map(_.reduce(_ && _))
@@ -181,7 +233,7 @@ object MeeteaParserSpec extends ZIOSpecDefault:
     test("fails explicitly for empty, malformed or non-HTTP image links") {
       ZIO.foreach(List("", "https://[", "ftp://example.com/tea.jpg")) { rawUrl =>
         val gallery = s"""<a class="p-main-image" href="$rawUrl"><img src="/tea.jpg" /></a>"""
-        parseMeeteaTea(withGallery(gallery), sampleUrl).flip.map { error =>
+        parseMeeteaTea(withProductContent(gallery), sampleUrl).flip.map { error =>
           assertTrue(error.message.contains("image"))
         }
       }.map(_.reduce(_ && _))

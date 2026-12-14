@@ -36,7 +36,6 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
             cultivar = Some("Da Bai"),
             origin = Some(Location("China", "Fujian", "Fuding")),
             elevation = Some(Elevation(900)),
-            price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
           ),
@@ -108,7 +107,7 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
       val expected = URL.decode(raw).toOption.get
       scrapeUrl(raw).map { listing =>
         assertTrue(
-          listing.info == TeaInfo(
+          listing.info.copy(pricePerGram = None) == TeaInfo(
             title = Title("Esence 2014"),
             name = Name("2014 Haiwan Laochatou 9908 Fangcha"),
             description = Description(
@@ -121,7 +120,6 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
             cultivar = Some("Dayezhong - Velkolistý čajovník, staré stromy"),
             origin = Some(Location("Čína", "provincie Yunnan", "Menghai")),
             elevation = None,
-            price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
           ),

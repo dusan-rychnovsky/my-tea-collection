@@ -105,6 +105,39 @@ object BatchModeSpec extends ZIOSpecDefault:
     }
 
   def spec = suite("Batch filesystem and HTTP integration")(
+    test(
+      "renders Meetea's 50 g package as a rounded per-gram price in batch JSON and single text"
+    ) {
+      ZIO.scoped {
+        val productUrl = meeteaUrl("per-gram-price")
+        val pricing =
+          """<select data-parameter-name="Balení" data-parameter-id="17">
+            |  <option value="71">25 g loose tea</option>
+            |  <option value="32">50 g loose tea</option>
+            |</select>
+            |<strong class="price-final">
+            |  <span class="price-final-holder 17-71">740 Kč</span>
+            |  <span class="price-final-holder no-display 17-32">1 480 Kč</span>
+            |</strong>""".stripMargin
+        val html = meeteaPage("Priced Tea", Nil).replace(
+          """<div class="p-short-description">""",
+          pricing + """<div class="p-short-description">"""
+        )
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          _        <- write(root.resolve("index.txt"), s"01 Priced Tea $productUrl\n")
+          _        <- respond(productUrl, html, requests)
+          _        <- Main.program(Chunk("--batch", root.toString))
+          json     <- read(root.resolve("01").resolve("info.json"))
+          _        <- Main.program(Chunk("--format=text", productUrl))
+          output   <- TestConsole.output
+        yield assertTrue(
+          json.fromJson[Map[String, Json]].exists(_.get("price").contains(Json.Str("29.6"))),
+          output.lastOption.exists(_.linesIterator.contains("price: 29.6"))
+        )
+      }
+    },
     test("downloads Mei Leaf's full-size gallery images into numbered files") {
       ZIO.scoped {
         val productUrl = url("gallery")

@@ -125,7 +125,6 @@ object MeileafParserSpec extends ZIOSpecDefault:
             cultivar = Some("Da Bai"),
             origin = Some(Location("China", "Fujian", "Fuding")),
             elevation = Some(Elevation(900)),
-            price = "N/A",
             brewingInstructions = "N/A",
             inStock = true
           ),

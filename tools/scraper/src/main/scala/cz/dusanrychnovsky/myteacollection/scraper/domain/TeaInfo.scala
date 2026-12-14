@@ -13,7 +13,7 @@ case class TeaInfo(
   cultivar: Option[String] = None,
   season: Option[Season] = None,
   elevation: Option[Elevation] = None,
-  price: String,
+  pricePerGram: Option[PricePerGram] = None,
   brewingInstructions: String,
   inStock: Boolean
 )

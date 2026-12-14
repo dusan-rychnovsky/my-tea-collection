@@ -23,12 +23,29 @@ object TeaInfoSpec extends ZIOSpecDefault:
     cultivar = Some("Da Bai"),
     origin = Some(Location("China", "Fujian", "Fuding")),
     elevation = Some(Elevation(900)),
-    price = "N/A",
     brewingInstructions = "N/A",
     inStock = true
   )
 
   def spec = suite("renderTeaInfo")(
+    test("rounds exact per-gram prices to one decimal in JSON and text") {
+      val cases = List(
+        "29.6"      -> "29.6",
+        "26.821596" -> "26.8",
+        "26.85"     -> "26.9",
+        "10"        -> "10.0",
+        "0"         -> "0.0"
+      )
+      cases.map { (amount, expected) =>
+        val info = sampleInfo.copy(pricePerGram = PricePerGram.fromCzk(BigDecimal(amount)))
+        val json = renderTeaInfo(info, OutputFormat.Json).fromJson[Map[String, Json]]
+        val text = renderTeaInfo(info, OutputFormat.Text)
+        assertTrue(
+          json.exists(_.get("price").contains(Json.Str(expected))),
+          text.linesIterator.contains(s"price: $expected")
+        )
+      }.reduce(_ && _)
+    },
     suite("text")(
       test("renders all fields in declared order") {
         val expected =
@@ -110,7 +127,7 @@ object TeaInfoSpec extends ZIOSpecDefault:
         ).fromJson[Map[String, Json]]
         assertTrue(
           decoded.exists(fields =>
-            List("origin", "cultivar", "season", "elevation").forall(key =>
+            List("origin", "cultivar", "season", "elevation", "price").forall(key =>
               fields.get(key).contains(Json.Str("N/A"))
             ) && fields.get("types").contains(Json.Arr())
           )
@@ -125,7 +142,7 @@ object TeaInfoSpec extends ZIOSpecDefault:
             description = Description(special),
             cultivar = Some(special),
             brewingInstructions = special,
-            price = "9.2",
+            pricePerGram = PricePerGram.fromCzk(BigDecimal("9.2")),
             inStock = false
           ),
           OutputFormat.Json

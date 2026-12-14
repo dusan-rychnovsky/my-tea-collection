@@ -54,7 +54,6 @@ def parseMeileafTea(html: String, url: URL): IO[ParseError, TeaListing] =
       cultivar = details.get("Cultivar"),
       origin = details.get("Origin").flatMap(parseLocation),
       elevation = details.get("Elevation").flatMap(parseElevation),
-      price = "N/A",
       brewingInstructions = "N/A",
       inStock = true
     ),

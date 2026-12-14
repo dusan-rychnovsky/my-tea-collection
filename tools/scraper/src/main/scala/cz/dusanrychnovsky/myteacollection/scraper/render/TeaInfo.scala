@@ -54,6 +54,9 @@ private def renderLocation(location: Location): String =
 private def renderElevation(elevation: Elevation): String =
   s"${elevation.value}m"
 
+private def renderPricePerGram(price: PricePerGram): String =
+  price.value.setScale(1, BigDecimal.RoundingMode.HALF_UP).bigDecimal.toPlainString
+
 def renderTeaInfo(info: TeaInfo, format: OutputFormat): String = format match
   case OutputFormat.Json => renderTeaInfoJson(info)
   case OutputFormat.Text => renderTeaInfoText(info)
@@ -74,7 +77,7 @@ private def renderTeaInfoText(info: TeaInfo): String =
       "cultivar"            -> info.cultivar,
       "season"              -> info.season.map(renderSeason),
       "elevation"           -> info.elevation.map(renderElevation),
-      "price"               -> Some(info.price),
+      "price"               -> Some(info.pricePerGram.map(renderPricePerGram).getOrElse("N/A")),
       "brewingInstructions" -> Some(info.brewingInstructions),
       "inStock"             -> Some(info.inStock.toString)
     ).collect { case (label, Some(value)) => s"$label: $value" }
@@ -92,7 +95,7 @@ private def renderTeaInfoJson(info: TeaInfo): String =
     "cultivar"    -> Json.Str(info.cultivar.getOrElse("N/A")),
     "season"      -> Json.Str(info.season.map(renderSeason).getOrElse("N/A")),
     "elevation"   -> Json.Str(info.elevation.map(renderElevation).getOrElse("N/A")),
-    "price"       -> Json.Str(info.price),
+    "price"       -> Json.Str(info.pricePerGram.map(renderPricePerGram).getOrElse("N/A")),
     "brewingInstructions" -> Json.Str(info.brewingInstructions),
     "inStock"             -> Json.Bool(info.inStock),
     "tags"                -> Json.Arr()

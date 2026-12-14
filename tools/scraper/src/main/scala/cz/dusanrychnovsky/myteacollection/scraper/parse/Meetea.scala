@@ -23,6 +23,43 @@ private def getTeaType(labels: Map[String, String]): IO[ParseError, TeaType] =
     teaType <- resolveTeaType(teaTypeVal)
   yield teaType
 
+private def parsePricePerGram(doc: Document): IO[ParseError, Option[PricePerGram]] =
+  val packages = doc
+    .select("""div.p-detail select[data-parameter-name="Balení"] option""")
+    .asScala
+    .filter(_.text.matches("(?iU)50\\s*g(?:\\s.*)?"))
+    .toList
+  packages match
+    case Nil => ZIO.none
+    case option :: Nil =>
+      val parameterId = option.closest("select").attr("data-parameter-id").trim
+      val optionId    = option.attr("value").trim
+      for
+        _ <- ZIO
+          .fail(ParseError("missing 50 g package variant identifier"))
+          .when(parameterId.isEmpty || optionId.isEmpty)
+        variantClass = s"$parameterId-$optionId"
+        rawPrice <- parseElement(
+          doc,
+          "div.p-detail .price-final",
+          block =>
+            block.select(".price-final-holder").asScala
+              .find(_.hasClass(variantClass))
+              .map(_.text)
+        ).mapError(error => ParseError(s"50 g price: ${error.message}"))
+        normalizedPrice = rawPrice.replaceAll("(?U)\\s+", "")
+        _ <- ZIO
+          .fail(ParseError(s"50 g price must be in CZK: $rawPrice"))
+          .unless(normalizedPrice.endsWith("Kč"))
+        packagePrice <- ZIO
+          .attempt(BigDecimal(normalizedPrice.stripSuffix("Kč").replace(',', '.')))
+          .mapError(error => ParseError(s"invalid 50 g price '$rawPrice': ${error.getMessage}"))
+        price <- ZIO
+          .fromOption(PricePerGram.fromCzk(packagePrice / 50))
+          .orElseFail(ParseError(s"negative 50 g price: $rawPrice"))
+      yield Some(price)
+    case _ => ZIO.fail(ParseError("ambiguous 50 g package"))
+
 private def parseDescription(doc: Document): IO[ParseError, String] =
   parseElement(
     doc,
@@ -57,8 +94,9 @@ def parseMeeteaTea(html: String, url: URL): IO[ParseError, TeaListing] =
     name        <- parseElementText(doc, "div.p-short-description p:first-of-type span")
     description <- parseDescription(doc)
     labels = parseLabels(doc)
-    teaType   <- getTeaType(labels)
-    imageUrls <- parseImageUrls(doc)
+    teaType      <- getTeaType(labels)
+    imageUrls    <- parseImageUrls(doc)
+    pricePerGram <- parsePricePerGram(doc)
   yield TeaListing(
     info = TeaInfo(
       title = Title(title),
@@ -71,7 +109,7 @@ def parseMeeteaTea(html: String, url: URL): IO[ParseError, TeaListing] =
       cultivar = labels.get("Odrůda"),
       season = labels.get("Sklizeň").orElse(labels.get("Doba sklizně")).flatMap(parseSeason),
       elevation = None,
-      price = "N/A",
+      pricePerGram = pricePerGram,
       brewingInstructions = "N/A",
       inStock = true
     ),
