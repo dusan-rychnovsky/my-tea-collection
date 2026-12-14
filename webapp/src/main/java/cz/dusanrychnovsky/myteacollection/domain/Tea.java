@@ -5,10 +5,12 @@ import java.net.URL;
 import java.util.List;
 import java.util.Set;
 
+import static java.util.stream.Collectors.toSet;
+
 /**
  * Write-side aggregate for a tea being added: its descriptive data, its mandatory references to
- * reference data (vendor, types, tags) held by id, and its ordered image bytes. Absence of a price
- * is a {@code null} {@link Price}. The owner is deliberately not held here — it is actor context
+ * vendors and tags held by id, its tea types including all ancestors, and its ordered image bytes.
+ * Absence of a price is a {@code null} {@link Price}. The owner is deliberately not held here — it is actor context
  * supplied by the {@code AddTea} application service, not a property of the tea itself.
  *
  * <p>The constructor enforces every invariant checkable from the tea's own state, throwing
@@ -16,8 +18,9 @@ import java.util.Set;
  * must be present (and {@code url} well-formed), {@code scope} and {@code vendorId} must be non-null,
  * there must be at least one type, and {@code tagIds} and {@code images} must be non-null (but
  * may be empty). {@code name} is optional (may be blank — some teas have only a technical title).
- * <em>Existence</em> of the referenced vendor/types/tags cannot be checked here (it needs a
- * repository) and is validated by {@code AddTea}.
+ * Type references and their ancestors are validated against the supplied catalog snapshot.
+ * <em>Existence</em> of the referenced vendor/tags cannot be checked here (it needs a repository)
+ * and is validated by {@code AddTea}.
  */
 public final class Tea {
 
@@ -30,7 +33,7 @@ public final class Tea {
   private final String brewingInstructions;
   private final boolean inStock;
   private final Long vendorId;
-  private final Set<Long> typeIds;
+  private final Set<TeaType> types;
   private final Set<Long> tagIds;
   private final List<byte[]> images;
 
@@ -45,6 +48,7 @@ public final class Tea {
     boolean inStock,
     Long vendorId,
     Set<Long> typeIds,
+    TeaTypeHierarchy typeHierarchy,
     Set<Long> tagIds,
     List<byte[]> images) {
 
@@ -61,9 +65,10 @@ public final class Tea {
     if (vendorId == null) {
       throw new IllegalArgumentException("Tea must reference a vendor.");
     }
-    if (typeIds == null || typeIds.isEmpty()) {
-      throw new IllegalArgumentException("Tea must have at least one type.");
+    if (typeHierarchy == null) {
+      throw new IllegalArgumentException("Tea type hierarchy must not be null.");
     }
+    var types = typeHierarchy.expand(typeIds);
     if (tagIds == null) {
       throw new IllegalArgumentException("Tea tags must not be null.");
     }
@@ -80,7 +85,7 @@ public final class Tea {
     this.brewingInstructions = brewingInstructions;
     this.inStock = inStock;
     this.vendorId = vendorId;
-    this.typeIds = typeIds;
+    this.types = types;
     this.tagIds = tagIds;
     this.images = images;
   }
@@ -121,8 +126,14 @@ public final class Tea {
     return vendorId;
   }
 
+  public Set<TeaType> getTypes() {
+    return types;
+  }
+
   public Set<Long> getTypeIds() {
-    return typeIds;
+    return types.stream()
+      .map(TeaType::id)
+      .collect(toSet());
   }
 
   public Set<Long> getTagIds() {

@@ -97,6 +97,7 @@ class UploadNewTeasIT {
     assertEquals(UploadNewTeas.USER_EMAIL, second.getUser().getEmail());
     assertEquals("https://meileaf.com/tea/luminary-misfit/", second.getUrl());
     assertEquals("mei-leaf-luminary-misfit-2022", second.getSlug());
+    assertEquals(Set.of("Dark Tea", "Sheng Puerh"), getNames(second.getTypes()));
     assertEquals(3, second.getImages().size());
     assertNull(second.getPrice());
     assertTrue(second.getTags().isEmpty());
@@ -116,6 +117,8 @@ class UploadNewTeasIT {
     assertEquals(UploadNewTeas.USER_EMAIL, fifth.getUser().getEmail());
     assertEquals("Jade Star 8", fifth.getTitle());
     assertEquals("mei-leaf-jade-star-8", fifth.getSlug());
+    assertEquals(
+      Set.of("Blend", "White Tea", "Bai Mu Dan", "Shou Mei"), getNames(fifth.getTypes()));
     assertNull(fifth.getScope().getSeason());
     var sixth = teas.get(5);
     assertEquals("Approximate Season Fixture", sixth.getTitle());

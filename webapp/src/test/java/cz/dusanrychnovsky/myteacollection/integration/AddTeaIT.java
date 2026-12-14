@@ -67,10 +67,12 @@ class AddTeaIT {
   @Test
   @Transactional
   void teaAdd_displaysTeaAddForm() throws Exception {
-    mvc.perform(get("/teas/add")
+    var result = mvc.perform(get("/teas/add")
       .with(user(TEST_USER_EMAIL).roles(TEST_USER_ROLE)))
       .andExpect(status().isOk())
       .andExpect(view().name("tea-add"));
+
+    ITUtils.containsStrings(result, "parent types are added automatically");
   }
 
   @Test
@@ -81,11 +83,13 @@ class AddTeaIT {
       .andExpect(redirectedUrl("http://localhost/login"));
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   @Transactional
-  void addTea_validSubmission_insertsNewTeaAndRedirectsToTeaView() throws Exception {
+  void addTea_specificOrLegacyTypes_insertsNewTeaAndRedirectsToTeaView(boolean includeAncestors)
+    throws Exception {
     var vendors = vendorRepository.findAll();
-    var teaTypes = teaTypeRepository.findAll();
+    var typeIds = includeAncestors ? new String[]{"25", "27"} : new String[]{"27"};
 
     var tea = loadFrom(toFile("teas/01"));
     var firstImage = new MockMultipartFile(
@@ -95,7 +99,7 @@ class AddTeaIT {
 
     mvc.perform(validSubmission(tea, firstImage, secondImage)
       .param("vendorId", toVendorId(tea.getVendor(), vendors))
-      .param("teaTypes", toTeaTypeIds(tea.getTypes(), teaTypes)))
+      .param("teaTypes", typeIds))
       .andExpect(status().isFound())
       .andExpect(redirectedUrl("/teas/meetea-doubleshot-2022"));
 
@@ -112,7 +116,7 @@ class AddTeaIT {
 
     assertEquals(tea.getVendor(), teaEntity.getVendor().getName());
     assertEquals(
-      tea.getTypes(),
+      Set.of("Dark Tea", "Shu Puerh"),
       teaEntity.getTypes().stream()
         .map(TeaTypeEntity::getName)
         .collect(toSet())

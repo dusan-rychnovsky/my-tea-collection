@@ -10,6 +10,8 @@ import cz.dusanrychnovsky.myteacollection.domain.Season;
 import cz.dusanrychnovsky.myteacollection.domain.Tea;
 import cz.dusanrychnovsky.myteacollection.domain.TeaScope;
 import cz.dusanrychnovsky.myteacollection.domain.TeaSlug;
+import cz.dusanrychnovsky.myteacollection.domain.TeaType;
+import cz.dusanrychnovsky.myteacollection.domain.TeaTypeHierarchy;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -27,7 +29,10 @@ class TeaMapperTests {
   private static final UserEntity USER = new UserEntity(
     "dusan.rychnovsky@gmail.com", "pwd", "Dušan", "Rychnovský", null, "Prague, Czech republic", null);
   private static final VendorEntity VENDOR = new VendorEntity(1L, "Mei Leaf", "https://meileaf.com");
-  private static final Set<TeaTypeEntity> TYPES = Set.of(new TeaTypeEntity(25L, "Sheng Puerh"));
+  private static final Set<TeaTypeEntity> TYPES = Set.of(
+    new TeaTypeEntity(25L, "Dark Tea"), new TeaTypeEntity(26L, "Sheng Puerh"));
+  private static final TeaTypeHierarchy TYPE_HIERARCHY = new TeaTypeHierarchy(List.of(
+    new TeaType(25, "Dark Tea", null), new TeaType(26, "Sheng Puerh", 25L)));
   private static final Set<TagEntity> TAGS = Set.of(new TagEntity(1L, USER, "meetea-2025-jan", "desc"));
   private static final TeaSlug SLUG = new TeaSlug("mei-leaf-luminary-misfit-2022");
 
@@ -42,7 +47,8 @@ class TeaMapperTests {
       "95°C, 5g/100ml, 25+5s",
       true,
       1L,
-      Set.of(25L),
+      Set.of(26L),
+      TYPE_HIERARCHY,
       Set.of(1L),
       images);
   }
@@ -89,7 +95,8 @@ class TeaMapperTests {
       "95°C, 5g/100ml, 25+5s",
       true,
       1L,
-      Set.of(25L),
+      Set.of(26L),
+      TYPE_HIERARCHY,
       Set.of(1L),
       List.of(new byte[]{1}));
 

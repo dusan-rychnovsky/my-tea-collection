@@ -12,6 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TeaSlugTests {
 
+  private static final TeaTypeHierarchy TYPE_HIERARCHY =
+    new TeaTypeHierarchy(List.of(new TeaType(1, "Blend", null)));
+
   @Test
   void from_normalizesVendorAndTitle() {
     assertEquals(
@@ -131,6 +134,7 @@ class TeaSlugTests {
       true,
       1L,
       Set.of(1L),
+      TYPE_HIERARCHY,
       Set.of(),
       List.of(new byte[]{1}));
   }

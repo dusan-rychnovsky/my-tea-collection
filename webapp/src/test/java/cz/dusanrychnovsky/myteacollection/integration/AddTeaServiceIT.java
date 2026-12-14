@@ -12,11 +12,17 @@ import cz.dusanrychnovsky.myteacollection.domain.Price;
 import cz.dusanrychnovsky.myteacollection.domain.Season;
 import cz.dusanrychnovsky.myteacollection.domain.TeaScope;
 import cz.dusanrychnovsky.myteacollection.util.users.CreateUser;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +52,12 @@ class AddTeaServiceIT {
 
   @Autowired
   private TeaRepository teaRepository;
+
+  @Autowired
+  private JdbcTemplate jdbcTemplate;
+
+  @Autowired
+  private EntityManager entityManager;
 
   private Long userId;
 
@@ -101,6 +113,66 @@ class AddTeaServiceIT {
     assertEquals(Set.of(1L), entity.getTags().stream().map(TagEntity::getId).collect(toSet()));
     assertEquals(7.29f, entity.getPrice());
     assertEquals(2, entity.getImages().size());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Transactional
+  void handle_specificOrLegacyTypes_persistsAllAncestors(boolean includeAncestors) {
+    var typeIds = includeAncestors ? Set.of(1L, 2L, 25L, 27L) : Set.of(2L, 27L);
+
+    var result = addTea.handle(command(userId, 1L, typeIds, Set.of(), null, List.of()));
+    teaRepository.flush();
+    entityManager.clear();
+
+    var entity = teaRepository.findById(result.id()).orElseThrow();
+    assertEquals(
+      Set.of(1L, 2L, 25L, 27L),
+      entity.getTypes().stream().map(TeaTypeEntity::getId).collect(toSet()));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"27, 25", "24, 23"})
+  @Transactional
+  void handle_databaseDefinedSubtype_persistsAllAncestorLevels(long parentId, long rootId) {
+    jdbcTemplate.update(
+      "INSERT INTO myteacollection.TeaTypes (id, name, parent_id) VALUES (?, ?, ?)",
+      9000L, "Fixture Style", parentId);
+
+    var result = addTea.handle(command(userId, 1L, Set.of(9000L), Set.of(), null, List.of()));
+    teaRepository.flush();
+    entityManager.clear();
+
+    var entity = teaRepository.findById(result.id()).orElseThrow();
+    assertEquals(
+      Set.of(rootId, parentId, 9000L),
+      entity.getTypes().stream().map(TeaTypeEntity::getId).collect(toSet()));
+  }
+
+  @Test
+  @Transactional
+  void handle_cyclicCatalog_rejectsTea() {
+    jdbcTemplate.update("UPDATE myteacollection.TeaTypes SET parent_id = 27 WHERE id = 25");
+
+    var ex = assertThrows(IllegalArgumentException.class,
+      () -> addTea.handle(command(userId, 1L, Set.of(27L), Set.of(), null, List.of())));
+
+    assertTrue(ex.getMessage().contains("cycle"));
+    assertEquals(0, teaRepository.count());
+  }
+
+  @Test
+  @Transactional
+  void handle_duplicateTypeNames_rejectsTea() {
+    jdbcTemplate.update(
+      "INSERT INTO myteacollection.TeaTypes (id, name, parent_id) VALUES (?, ?, ?)",
+      9000L, "Shu Puerh", null);
+
+    var ex = assertThrows(IllegalArgumentException.class,
+      () -> addTea.handle(command(userId, 1L, Set.of(27L), Set.of(), null, List.of())));
+
+    assertTrue(ex.getMessage().contains("Duplicate tea type name: Shu Puerh"));
+    assertEquals(0, teaRepository.count());
   }
 
   @Test
@@ -195,11 +267,12 @@ class AddTeaServiceIT {
     assertEquals(1, teaRepository.count());
   }
 
-  @Test
+  @ParameterizedTest
+  @NullAndEmptySource
   @Transactional
-  void handle_noTypes_throws() {
+  void handle_noTypes_throws(Set<Long> typeIds) {
     var ex = assertThrows(IllegalArgumentException.class,
-      () -> addTea.handle(command(userId, 1L, Set.of(), Set.of(), new Price(5f), List.of(new byte[]{1}))));
+      () -> addTea.handle(command(userId, 1L, typeIds, Set.of(), new Price(5f), List.of(new byte[]{1}))));
     assertTrue(ex.getMessage().contains("type"));
   }
 

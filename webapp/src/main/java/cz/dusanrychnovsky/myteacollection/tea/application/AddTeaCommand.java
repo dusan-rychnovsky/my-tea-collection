@@ -9,7 +9,8 @@ import java.util.Set;
 /**
  * Input to the {@link AddTea} use case: everything needed to add a tea, translated by the
  * inbound adapter (web / ingest) into a common shape. Reference data is carried by id
- * (resolved and validated by {@link AddTea}); an absent price is a {@code null} {@link Price};
+ * (resolved and validated by {@link AddTea}); type IDs may select only the most specific types,
+ * since their ancestors are inferred. An absent price is a {@code null} {@link Price};
  * images are ordered, already-compressed bytes.
  */
 public record AddTeaCommand(
