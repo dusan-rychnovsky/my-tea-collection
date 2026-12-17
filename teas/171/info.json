@@ -1,0 +1,20 @@
+{
+  "title" : "Glee Glider",
+  "name" : "2016 Bulang Lao Cha Tou",
+  "description" : "Old Tree Lao Cha Tou brick made from the prized sticky nuggets formed during fermentation. Guinness cake, iris flower, sarsaparilla, oat cereal bars and misty dawn air.",
+  "types" : [
+    "Shu Puerh"
+  ],
+  "vendor" : "Mei Leaf",
+  "url" : "https://meileaf.com/tea/glee-glider/",
+  "origin" : "Bulang, Yunnan, China",
+  "cultivar" : "Da Ye Zhong",
+  "season" : "Spring 2016",
+  "elevation" : "1700m",
+  "price" : "10.4",
+  "brewingInstructions" : "99°C, 5g/100ml, 25+5s",
+  "inStock" : true,
+  "tags" : [
+    "gift-tomas"
+  ]
+}
