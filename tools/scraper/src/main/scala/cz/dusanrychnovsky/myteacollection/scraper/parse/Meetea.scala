@@ -5,6 +5,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.{Document, TextNode}
 
 import scala.jdk.CollectionConverters.*
+import scala.util.Try
 import zio.*
 import zio.http.*
 
@@ -15,29 +16,30 @@ private def parseLabels(doc: Document): Map[String, String] =
     value.filter(_.nonEmpty).map(text => label -> text)
   }.toMap
 
-private def getTeaType(labels: Map[String, String]): IO[ParseError, TeaType] =
+private def getTeaType(labels: Map[String, String]): Either[ParseError, TeaType] =
   for
-    teaTypeVal <- ZIO
-      .fromOption(labels.get("Druh podle zpracování").orElse(labels.get("Druh")))
-      .orElseFail(ParseError("missing or empty label: Druh podle zpracování or Druh"))
-    teaType <- resolveTeaType(teaTypeVal)
+    teaTypeVal <- labels.get("Druh podle zpracování").orElse(labels.get("Druh"))
+      .toRight(ParseError("missing or empty label: Druh podle zpracování or Druh"))
+    teaType <- lookupTeaType(teaTypeVal)
   yield teaType
 
-private def parsePricePerGram(doc: Document): IO[ParseError, Option[PricePerGram]] =
+private def parsePricePerGram(doc: Document): Either[ParseError, Option[PricePerGram]] =
   val packages = doc
     .select("""div.p-detail select[data-parameter-name="Balení"] option""")
     .asScala
     .filter(_.text.matches("(?iU)50\\s*g(?:\\s.*)?"))
     .toList
   packages match
-    case Nil => ZIO.none
+    case Nil => Right(None)
     case option :: Nil =>
       val parameterId = option.closest("select").attr("data-parameter-id").trim
       val optionId    = option.attr("value").trim
       for
-        _ <- ZIO
-          .fail(ParseError("missing 50 g package variant identifier"))
-          .when(parameterId.isEmpty || optionId.isEmpty)
+        _ <- Either.cond(
+          parameterId.nonEmpty && optionId.nonEmpty,
+          (),
+          ParseError("missing 50 g package variant identifier")
+        )
         variantClass = s"$parameterId-$optionId"
         rawPrice <- parseElement(
           doc,
@@ -46,21 +48,23 @@ private def parsePricePerGram(doc: Document): IO[ParseError, Option[PricePerGram
             block.select(".price-final-holder").asScala
               .find(_.hasClass(variantClass))
               .map(_.text)
-        ).mapError(error => ParseError(s"50 g price: ${error.message}"))
+        ).left.map(error => ParseError(s"50 g price: ${error.message}"))
         normalizedPrice = rawPrice.replaceAll("(?U)\\s+", "")
-        _ <- ZIO
-          .fail(ParseError(s"50 g price must be in CZK: $rawPrice"))
-          .unless(normalizedPrice.endsWith("Kč"))
-        packagePrice <- ZIO
-          .attempt(BigDecimal(normalizedPrice.stripSuffix("Kč").replace(',', '.')))
-          .mapError(error => ParseError(s"invalid 50 g price '$rawPrice': ${error.getMessage}"))
-        price <- ZIO
-          .fromOption(PricePerGram.fromCzk(packagePrice / 50))
-          .orElseFail(ParseError(s"negative 50 g price: $rawPrice"))
+        _ <- Either.cond(
+          normalizedPrice.endsWith("Kč"),
+          (),
+          ParseError(s"50 g price must be in CZK: $rawPrice")
+        )
+        packagePrice <- Try(BigDecimal(normalizedPrice.stripSuffix("Kč").replace(',', '.')))
+          .toEither.left.map(error =>
+            ParseError(s"invalid 50 g price '$rawPrice': ${error.getMessage}")
+          )
+        price <- PricePerGram.fromCzk(packagePrice / 50)
+          .toRight(ParseError(s"negative 50 g price: $rawPrice"))
       yield Some(price)
-    case _ => ZIO.fail(ParseError("ambiguous 50 g package"))
+    case _ => Left(ParseError("ambiguous 50 g package"))
 
-private def parseDescription(doc: Document): IO[ParseError, String] =
+private def parseDescription(doc: Document): Either[ParseError, String] =
   parseElement(
     doc,
     "div.p-short-description",
@@ -79,39 +83,42 @@ private def parseDescription(doc: Document): IO[ParseError, String] =
       )
   )
 
-private def parseImageUrls(doc: Document): IO[ParseError, List[URL]] =
+private def parseMeeteaImageUrls(doc: Document): Either[ParseError, List[URL]] =
   val thumbnails = doc.select("div.p-detail a.p-thumbnail")
   val links =
     if thumbnails.isEmpty then doc.select("div.p-detail a.p-main-image")
     else thumbnails
-  ZIO.foreach(links.asScala.toList)(link => parseImageUrl(link, "href"))
+  parseImageUrls(links.asScala.toList, "href")
     .map(_.filterNot(_.path.encode.contains("/cms/img/common/missing_images/")).distinct)
 
 def parseMeeteaTea(html: String, url: URL): IO[ParseError, TeaListing] =
-  for
-    doc         <- ZIO.attempt(Jsoup.parse(html, url.encode)).orDie
-    title       <- parseAttributeText(doc, "div.p-detail meta[itemprop=name]", "content")
-    name        <- parseElementText(doc, "div.p-short-description p:first-of-type span")
-    description <- parseDescription(doc)
-    labels = parseLabels(doc)
-    teaType      <- getTeaType(labels)
-    imageUrls    <- parseImageUrls(doc)
-    pricePerGram <- parsePricePerGram(doc)
-  yield TeaListing(
-    info = TeaInfo(
-      title = Title(title),
-      name = Name(name),
-      description = Description(description),
-      types = Set(teaType),
-      vendor = Vendor.Meetea,
-      url = url,
-      origin = labels.get("Původ").flatMap(parseLocation),
-      cultivar = labels.get("Odrůda"),
-      season = labels.get("Sklizeň").orElse(labels.get("Doba sklizně")).flatMap(parseSeason),
-      elevation = None,
-      pricePerGram = pricePerGram,
-      brewingInstructions = "N/A",
-      inStock = true
-    ),
-    imageUrls = imageUrls
-  )
+  ZIO.attempt(Jsoup.parse(html, url.encode)).orDie.flatMap { doc =>
+    ZIO.fromEither {
+      for
+        title       <- parseAttributeText(doc, "div.p-detail meta[itemprop=name]", "content")
+        name        <- parseElementText(doc, "div.p-short-description p:first-of-type span")
+        description <- parseDescription(doc)
+        labels = parseLabels(doc)
+        teaType      <- getTeaType(labels)
+        imageUrls    <- parseMeeteaImageUrls(doc)
+        pricePerGram <- parsePricePerGram(doc)
+      yield TeaListing(
+        info = TeaInfo(
+          title = Title(title),
+          name = Name(name),
+          description = Description(description),
+          types = Set(teaType),
+          vendor = Vendor.Meetea,
+          url = url,
+          origin = labels.get("Původ").flatMap(parseLocation),
+          cultivar = labels.get("Odrůda"),
+          season = labels.get("Sklizeň").orElse(labels.get("Doba sklizně")).flatMap(parseSeason),
+          elevation = None,
+          pricePerGram = pricePerGram,
+          brewingInstructions = "N/A",
+          inStock = true
+        ),
+        imageUrls = imageUrls
+      )
+    }
+  }

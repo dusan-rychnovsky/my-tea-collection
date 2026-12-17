@@ -4,7 +4,6 @@ import cz.dusanrychnovsky.myteacollection.scraper.domain.*
 
 import java.util.Locale
 import java.util.regex.Pattern
-import zio.*
 
 val teaTypeVocabulary: Map[String, TeaType] = Map(
   "blend"       -> TeaType.Blend,
@@ -58,6 +57,3 @@ def lookupTeaType(label: String): Either[ParseError, TeaType] =
     case Nil            => Left(ParseError(s"unknown tea type: $label"))
     case teaType :: Nil => Right(teaType)
     case _              => Left(ParseError(s"ambiguous tea type: $label"))
-
-def resolveTeaType(label: String): IO[ParseError, TeaType] =
-  ZIO.fromEither(lookupTeaType(label))

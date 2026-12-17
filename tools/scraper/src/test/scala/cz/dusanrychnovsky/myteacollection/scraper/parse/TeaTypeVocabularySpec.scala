@@ -43,28 +43,21 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
       )
     },
     test("rejects labels naming distinct tea types") {
-      for
-        unrelated      <- resolveTeaType("Green Tea / Oolong").flip
-        parentAndChild <- resolveTeaType("Dark Tea (Shu Puerh)").flip
-      yield assertTrue(
-        unrelated == ParseError("ambiguous tea type: Green Tea / Oolong"),
-        parentAndChild == ParseError("ambiguous tea type: Dark Tea (Shu Puerh)")
+      assertTrue(
+        lookupTeaType("Green Tea / Oolong") ==
+          Left(ParseError("ambiguous tea type: Green Tea / Oolong")),
+        lookupTeaType("Dark Tea (Shu Puerh)") ==
+          Left(ParseError("ambiguous tea type: Dark Tea (Shu Puerh)"))
       )
     },
     test("does not match inside larger words, including Unicode words") {
-      for
-        flavoured <- resolveTeaType("Flavoured tea").flip
-        prefixed  <- resolveTeaType("čajoolong").flip
-        suffixed  <- resolveTeaType("oolongčaj").flip
-      yield assertTrue(
-        flavoured == ParseError("unknown tea type: Flavoured tea"),
-        prefixed == ParseError("unknown tea type: čajoolong"),
-        suffixed == ParseError("unknown tea type: oolongčaj")
+      assertTrue(
+        lookupTeaType("Flavoured tea") == Left(ParseError("unknown tea type: Flavoured tea")),
+        lookupTeaType("čajoolong") == Left(ParseError("unknown tea type: čajoolong")),
+        lookupTeaType("oolongčaj") == Left(ParseError("unknown tea type: oolongčaj"))
       )
     },
     test("returns ParseError for unknown labels") {
-      resolveTeaType("Mystery Tea").flip.map { err =>
-        assertTrue(err == ParseError("unknown tea type: Mystery Tea"))
-      }
+      assertTrue(lookupTeaType("Mystery Tea") == Left(ParseError("unknown tea type: Mystery Tea")))
     }
   )

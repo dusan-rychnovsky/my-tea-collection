@@ -24,59 +24,61 @@ final case class BatchError(failedIds: List[String]) extends ScraperError:
 
 private case class IndexEntry(id: String, title: Title, url: URL)
 
-private def parseIndexUrl(rawUrl: String, path: Path, line: Int): IO[IndexError, URL] =
+private def parseIndexUrl(rawUrl: String, path: Path, line: Int): Either[IndexError, URL] =
   for
-    decodedUrl <- ZIO
-      .fromEither(URL.decode(rawUrl))
-      .mapError(error => IndexError(path, line, s"invalid URL '$rawUrl': ${error.getMessage}"))
+    decodedUrl <- URL.decode(rawUrl)
+      .left.map(error => IndexError(path, line, s"invalid URL '$rawUrl': ${error.getMessage}"))
     // Known zio-http 3.0.1 bug: mixed-case HTTP(S) decodes as Scheme.Custom.
     // Explicitly normalize the scheme to preserve TLS and default-port handling:
     // https://github.com/zio/zio-http/blob/v3.0.1/zio-http/shared/src/main/scala/zio/http/Scheme.scala#L76-L80
-    scheme <- ZIO
-      .fromOption(
-        decodedUrl.scheme
-          .filter(_ => decodedUrl.isAbsolute)
-          .map(_.encode)
-          .collect {
-            case value if value.equalsIgnoreCase("http")  => Scheme.HTTP
-            case value if value.equalsIgnoreCase("https") => Scheme.HTTPS
-          }
-      )
-      .orElseFail(IndexError(
+    scheme <- decodedUrl.scheme
+      .filter(_ => decodedUrl.isAbsolute)
+      .map(_.encode)
+      .collect {
+        case value if value.equalsIgnoreCase("http")  => Scheme.HTTP
+        case value if value.equalsIgnoreCase("https") => Scheme.HTTPS
+      }
+      .toRight(IndexError(
         path,
         line,
         s"invalid URL '$rawUrl': expected an absolute HTTP(S) URL"
       ))
     url = decodedUrl.scheme(scheme)
-    _ <- ZIO
-      .fail(IndexError(path, line, s"invalid URL '$rawUrl': missing host"))
-      .unless(url.host.exists(_.nonEmpty))
+    _ <- Either.cond(
+      url.host.exists(_.nonEmpty),
+      (),
+      IndexError(path, line, s"invalid URL '$rawUrl': missing host")
+    )
   yield url
 
-private def parseIndex(content: String, path: Path): IO[IndexError, List[IndexEntry]] =
+private def parseIndex(content: String, path: Path): Either[IndexError, List[IndexEntry]] =
   val lines = content.linesIterator.zipWithIndex.toList
-  ZIO.foldLeft(lines)((Set.empty[BigInt], List.empty[IndexEntry])) { (state, record) =>
-    val (seen, entries) = state
-    val (line, offset)  = record
-    if line.trim.isEmpty then ZIO.succeed(state)
-    else
-      line.trim.split("\\s+").toList match
-        case id :: rest if rest.size >= 2 && id.matches("[0-9]+") && BigInt(id) > 0 =>
-          val numericId = BigInt(id)
-          val title     = Title(rest.dropRight(1).mkString(" "))
-          val rawUrl    = rest.last
-          if seen.contains(numericId) then
-            ZIO.fail(IndexError(path, offset + 1, s"duplicate tea id '$id'"))
-          else
-            parseIndexUrl(rawUrl, path, offset + 1).map { url =>
-              (seen + numericId, IndexEntry(id, title, url) :: entries)
-            }
-        case _ =>
-          ZIO.fail(IndexError(
-            path,
-            offset + 1,
-            "expected <ID> <title> <URL>: a positive numerical id, non-empty title, and absolute HTTP(S) URL are mandatory"
-          ))
+  lines.foldLeft[Either[IndexError, (Set[BigInt], List[IndexEntry])]](
+    Right((Set.empty, Nil))
+  ) { (result, record) =>
+    result.flatMap { state =>
+      val (seen, entries) = state
+      val (line, offset)  = record
+      if line.trim.isEmpty then Right(state)
+      else
+        line.trim.split("\\s+").toList match
+          case id :: rest if rest.size >= 2 && id.matches("[0-9]+") && BigInt(id) > 0 =>
+            val numericId = BigInt(id)
+            val title     = Title(rest.dropRight(1).mkString(" "))
+            val rawUrl    = rest.last
+            if seen.contains(numericId) then
+              Left(IndexError(path, offset + 1, s"duplicate tea id '$id'"))
+            else
+              parseIndexUrl(rawUrl, path, offset + 1).map { url =>
+                (seen + numericId, IndexEntry(id, title, url) :: entries)
+              }
+          case _ =>
+            Left(IndexError(
+              path,
+              offset + 1,
+              "expected <ID> <title> <URL>: a positive numerical id, non-empty title, and absolute HTTP(S) URL are mandatory"
+            ))
+    }
   }.map(_._2.reverse)
 
 private def existingTeaIds(rootDir: Path): IO[FileError, Set[BigInt]] =
@@ -198,7 +200,7 @@ private[scraper] def scrapeBatch(
     content <- ZIO
       .attemptBlocking(Files.readString(indexPath, UTF_8))
       .mapError(error => FileError(indexPath, error.getMessage))
-    entries  <- parseIndex(content, indexPath)
+    entries  <- ZIO.fromEither(parseIndex(content, indexPath))
     existing <- existingTeaIds(rootDir)
     pending = entries.filterNot(entry => existing.contains(BigInt(entry.id)))
     results <- ZIO.foreach(pending) { entry =>
