@@ -34,6 +34,7 @@ val teaTypeVocabulary: Map[String, TeaType] = Map(
   "sheng puerh" -> TeaType.ShengPuerh,
   "shu puer"    -> TeaType.ShuPuerh,
   "shu puerh"   -> TeaType.ShuPuerh,
+  "ripened tea" -> TeaType.ShuPuerh,
   "liu bao"     -> TeaType.LiuBao,
   "fu zhuan"    -> TeaType.FuZhuan,
   "liu an"      -> TeaType.LiuAn,

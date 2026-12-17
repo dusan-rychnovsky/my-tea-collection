@@ -92,6 +92,13 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
         listing.imageUrls.map(_.encode) == List(fixtureImageUrl)
       )
     },
+    test("recognizes ripened tea in fetched vendor HTML as Shu Puerh") {
+      val html = fixtureHtml.replace("Shu Puer", "Ripened Tea")
+      for
+        _       <- serveFixture(html)
+        listing <- scrapeTea(fixtureUrl)
+      yield assertTrue(listing.info.types == Set(TeaType.ShuPuerh))
+    },
     test("returns no images when the product declares only a missing-images placeholder") {
       val html = fixtureHtml.replace(fixtureImageUrl, "/cms/img/common/missing_images/big.png")
       for

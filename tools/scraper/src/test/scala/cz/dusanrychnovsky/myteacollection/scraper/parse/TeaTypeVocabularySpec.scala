@@ -19,6 +19,13 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
         lookupTeaType("Raw PuErh Tea").contains(TeaType.ShengPuerh)
       )
     },
+    test("recognizes ripened tea as Shu Puerh") {
+      assertTrue(
+        lookupTeaType("Ripened Tea").contains(TeaType.ShuPuerh),
+        lookupTeaType("RIPENED TEA").contains(TeaType.ShuPuerh),
+        lookupTeaType("Shu Puerh (Ripened Tea)").contains(TeaType.ShuPuerh)
+      )
+    },
     test("is case insensitive") {
       assertTrue(
         lookupTeaType("green tea").contains(TeaType.GreenTea),
@@ -53,6 +60,7 @@ object TeaTypeVocabularySpec extends ZIOSpecDefault:
     test("does not match inside larger words, including Unicode words") {
       assertTrue(
         lookupTeaType("Flavoured tea") == Left(ParseError("unknown tea type: Flavoured tea")),
+        lookupTeaType("Unripened Tea") == Left(ParseError("unknown tea type: Unripened Tea")),
         lookupTeaType("čajoolong") == Left(ParseError("unknown tea type: čajoolong")),
         lookupTeaType("oolongčaj") == Left(ParseError("unknown tea type: oolongčaj"))
       )
