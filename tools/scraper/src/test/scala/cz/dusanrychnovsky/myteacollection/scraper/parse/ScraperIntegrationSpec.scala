@@ -12,6 +12,39 @@ import zio.test.TestAspect.*
 
 object ScraperIntegrationSpec extends ZIOSpecDefault:
 
+  private val fixtureUrl =
+    URL.decode("https://store.meetea.cz/shu-puer/esence-2014/").toOption.get
+
+  private val fixtureImageUrl =
+    "https://cdn.myshoptet.com/usr/store.meetea.cz/user/shop/big/esence-2014.jpg"
+
+  private val fixtureHtml =
+    s"""<html><body>
+       |  <div class="p-detail">
+       |    <meta itemprop="name" content="Esence 2014" />
+       |    <div class="p-image">
+       |      <a class="p-main-image" href="$fixtureImageUrl"><img src="$fixtureImageUrl" /></a>
+       |    </div>
+       |    <div class="p-short-description">
+       |      <p><span>2014 Haiwan Laochatou 9908 Fangcha</span></p>
+       |      <p><span>Likérový, hřejivý shu puer s hustě sladkou chutí a vůní připomínající vanilkový pudink, višně a třtinový cukr, s dlouhou sametovou dochutí.</span></p>
+       |      <hr />
+       |      <p><strong>Původ:</strong> Menghai, provincie Yunnan, Čína<br />
+       |        <strong>Odrůda:</strong> Dayezhong - Velkolistý čajovník, staré stromy<br />
+       |        <strong>Doba sklizně:</strong> 2014<br />
+       |        <strong>Druh podle zpracování:</strong> Tmavý čaj (Shu Puer)</p>
+       |    </div>
+       |  </div>
+       |</body></html>""".stripMargin
+
+  private val liveMeeteaUrl = "https://store.meetea.cz/sheng-puer/8582-menghai-tf-1998/"
+
+  private def serveFixture(html: String): URIO[TestClient, Unit] =
+    TestClient.addRoute(
+      RoutePattern(Method.GET, fixtureUrl.path) ->
+        handler(Response(body = Body.fromString(html)))
+    )
+
   private def scrapeUrl(raw: String)
     : ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaListing] =
     for
@@ -19,7 +52,58 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
       listing <- scrape(url)
     yield listing
 
-  def spec = suite("Scraper integration")(
+  private def fixtureSpec = suite("Fixed HTML over HTTP")(
+    test("prints JSON when explicitly selected for a tea with missing metadata") {
+      for
+        _      <- serveFixture(fixtureHtml)
+        _      <- Main.program(Chunk("--format=json", fixtureUrl.encode))
+        output <- TestConsole.output
+      yield assertTrue(
+        output.size == 1,
+        output.mkString.fromJson[Map[String, Json]].exists(fields =>
+          fields.get("title").contains(Json.Str("Esence 2014")) &&
+            fields.get("elevation").contains(Json.Str("N/A")) &&
+            fields.get("price").contains(Json.Str("N/A"))
+        )
+      )
+    },
+    test("parses complete Meetea metadata and a single image without thumbnails") {
+      for
+        _       <- serveFixture(fixtureHtml)
+        listing <- scrape(fixtureUrl)
+      yield assertTrue(
+        listing.info == TeaInfo(
+          title = Title("Esence 2014"),
+          name = Name("2014 Haiwan Laochatou 9908 Fangcha"),
+          description = Description(
+            "Likérový, hřejivý shu puer s hustě sladkou chutí a vůní připomínající vanilkový pudink, višně a třtinový cukr, s dlouhou sametovou dochutí."
+          ),
+          types = Set(TeaType.ShuPuerh),
+          vendor = Vendor.Meetea,
+          url = fixtureUrl,
+          season = Some(Season.Year(2014)),
+          cultivar = Some("Dayezhong - Velkolistý čajovník, staré stromy"),
+          origin = Some(Location("Čína", "provincie Yunnan", "Menghai")),
+          elevation = None,
+          brewingInstructions = "N/A",
+          inStock = true
+        ),
+        listing.imageUrls.map(_.encode) == List(fixtureImageUrl)
+      )
+    },
+    test("returns no images when the product declares only a missing-images placeholder") {
+      val html = fixtureHtml.replace(fixtureImageUrl, "/cms/img/common/missing_images/big.png")
+      for
+        _       <- serveFixture(html)
+        listing <- scrape(fixtureUrl)
+      yield assertTrue(
+        listing.info.title == Title("Esence 2014"),
+        listing.imageUrls.isEmpty
+      )
+    }
+  ).provide(TestClient.layer)
+
+  private def liveSpec = suite("Live vendor pages")(
     test("parses Jade Star 9 from meileaf.com") {
       val raw      = "https://meileaf.com/tea/tea-jtic/"
       val expected = URL.decode(raw).toOption.get
@@ -78,14 +162,14 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
         )
       )
     },
-    test("prints JSON when explicitly selected for a tea with missing metadata") {
+    test("prints JSON when explicitly selected for a live Meetea product") {
       for
-        _ <- Main.program(Chunk("--format=json", "https://store.meetea.cz/shu-puer/esence-2014/"))
+        _      <- Main.program(Chunk("--format=json", liveMeeteaUrl))
         output <- TestConsole.output
       yield assertTrue(
         output.size == 1,
         output.mkString.fromJson[Map[String, Json]].exists(fields =>
-          fields.get("title").contains(Json.Str("Esence 2014")) &&
+          fields.get("title").contains(Json.Str("8582 Menghai TF 1998")) &&
             fields.get("elevation").contains(Json.Str("N/A"))
         )
       )
@@ -102,50 +186,27 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
         output.mkString.endsWith("inStock: true\n")
       )
     },
-    test("parses Esence 2014 from store.meetea.cz") {
-      val raw      = "https://store.meetea.cz/shu-puer/esence-2014/"
-      val expected = URL.decode(raw).toOption.get
-      scrapeUrl(raw).map { listing =>
-        assertTrue(
-          listing.info.copy(pricePerGram = None) == TeaInfo(
-            title = Title("Esence 2014"),
-            name = Name("2014 Haiwan Laochatou 9908 Fangcha"),
-            description = Description(
-              "Likérový, hřejivý shu puer s hustě sladkou chutí a vůní připomínající vanilkový pudink, višně a třtinový cukr, s dlouhou sametovou dochutí."
-            ),
-            types = Set(TeaType.ShuPuerh),
-            vendor = Vendor.Meetea,
-            url = expected,
-            season = Some(Season.Year(2014)),
-            cultivar = Some("Dayezhong - Velkolistý čajovník, staré stromy"),
-            origin = Some(Location("Čína", "provincie Yunnan", "Menghai")),
-            elevation = None,
-            brewingInstructions = "N/A",
-            inStock = true
-          ),
-          listing.imageUrls.size == 1,
-          listing.imageUrls.headOption.exists(_.path.encode.contains("/shop/big/"))
-        )
-      }
-    },
-    test("extracts exactly seven full-size images from 8582 Menghai TF 1998") {
-      scrapeUrl("https://store.meetea.cz/sheng-puer/8582-menghai-tf-1998/").map { listing =>
+    test("parses 8582 Menghai TF 1998 with descriptive metadata and full-size images") {
+      val expected = URL.decode(liveMeeteaUrl).toOption.get
+      scrapeUrl(liveMeeteaUrl).map { listing =>
         assertTrue(
           listing.info.title == Title("8582 Menghai TF 1998"),
-          listing.imageUrls.size == 7,
-          listing.imageUrls.distinct.size == 7,
+          listing.info.name.value.nonEmpty,
+          listing.info.description.value.nonEmpty,
+          listing.info.types == Set(TeaType.ShengPuerh),
+          listing.info.vendor == Vendor.Meetea,
+          listing.info.url == expected,
+          listing.info.season.contains(Season.Year(1998)),
+          listing.info.cultivar.nonEmpty,
+          listing.info.origin.nonEmpty,
+          listing.imageUrls.nonEmpty,
+          listing.imageUrls.distinct == listing.imageUrls,
           listing.imageUrls.forall(url =>
             url.host.contains("cdn.myshoptet.com") && url.path.encode.contains("/shop/big/")
           )
         )
       }
-    },
-    test("returns no images for the Taiwan Rou Gui 2026 placeholder") {
-      scrapeUrl("https://store.meetea.cz/polozeleny-caj/taiwan-rou-gui-2026/").map { listing =>
-        assertTrue(
-          listing.info.title == Title("Taiwan Rou Gui 2026"),
-          listing.imageUrls.isEmpty
-        )
-      }
     }
   ).provide(Client.default) @@ withLiveClock @@ tag("integration")
+
+  def spec = suite("Scraper integration")(fixtureSpec, liveSpec)

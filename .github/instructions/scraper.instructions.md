@@ -64,13 +64,13 @@ sbt
 
 ## Testing
 
-Integration tests (those hitting real URLs) live in `src/test/scala/` alongside unit tests and are tagged `@@ tag("integration")`.
+Tests hitting real vendor URLs live in `src/test/scala/` alongside unit tests and offline HTTP integration tests. Only live-network tests are tagged `@@ tag("integration")`.
 
 - `sbt test` — all tests (~6s, requires network)
-- `sbt "testOnly -- -ignore-tags integration"` — units only (~1s, offline)
-- `sbt "testOnly -- -tags integration"` — integration only
+- `sbt "testOnly -- -ignore-tags integration"` — unit and offline HTTP integration tests (~1s, offline)
+- `sbt "testOnly -- -tags integration"` — live-network integration tests only
 
-`BatchModeSpec` exercises the CLI-to-filesystem/HTTP pipeline with scoped temporary roots and `TestClient.layer`, including both vendors' galleries, seven/single/placeholder cases, binary downloads, format-dependent filenames, continued failures, staging cleanup and retries, without reaching vendor sites. It also verifies that single-URL mode doesn't download images. `ScraperIntegrationSpec` checks the full-size URLs of real Mei Leaf galleries and the real Meetea examples with seven, one and zero images. Only real-URL tests carry the `integration` tag.
+`BatchModeSpec` exercises the CLI-to-filesystem/HTTP pipeline with scoped temporary roots and `TestClient.layer`, including both vendors' galleries, seven/single/placeholder cases, binary downloads, format-dependent filenames, continued failures, staging cleanup and retries, without reaching vendor sites. It also verifies that single-URL mode doesn't download images. `ScraperIntegrationSpec` separates fixed HTML served by `TestClient.layer` from live vendor checks. Exact missing-metadata, single-image and placeholder assertions use fixed fixtures (including the historical Esence 2014 example), not mutable product pages. Live checks use available Mei Leaf pages and Meetea's 8582 Menghai TF 1998 page. The Meetea smoke check requires unique full-size gallery URLs without fixing the number of photos; exact gallery counts/order remain covered by deterministic parser tests. Only the live suite carries the `integration` tag and `withLiveClock`. Product removals or new photos should trigger a live-fixture refresh, not changes to parser behavior or removal of deterministic edge-case coverage.
 
 A package-private `scrapeBatch` overload accepts the staging-cleanup effect for deterministic delete-failure tests, avoiding platform-specific permissions or file-lock races. The normal entry point always uses Java NIO cleanup.
 
