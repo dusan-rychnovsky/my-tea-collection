@@ -1,6 +1,7 @@
-package cz.dusanrychnovsky.myteacollection.scraper.parse
+package cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meileaf
 
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
+import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 

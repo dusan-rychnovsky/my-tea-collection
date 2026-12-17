@@ -1,13 +1,14 @@
-package cz.dusanrychnovsky.myteacollection.scraper.parse
+package cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meetea
 
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
+import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 
 import org.jsoup.Jsoup
 import zio.*
 import zio.http.URL
 import zio.test.*
 
-object MeeteaParserSpec extends ZIOSpecDefault:
+object TeaParserSpec extends ZIOSpecDefault:
 
   private val sampleUrl: URL =
     URL.decode("https://store.meetea.cz/zeleny-caj/heritage-green-2026/").toOption.get

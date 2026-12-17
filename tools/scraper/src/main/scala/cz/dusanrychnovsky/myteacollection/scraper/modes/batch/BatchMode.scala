@@ -1,11 +1,13 @@
-package cz.dusanrychnovsky.myteacollection.scraper
+package cz.dusanrychnovsky.myteacollection.scraper.modes.batch
 
+import cz.dusanrychnovsky.myteacollection.scraper.ScraperError
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
+import cz.dusanrychnovsky.myteacollection.scraper.modes.tea.*
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 import cz.dusanrychnovsky.myteacollection.scraper.render.*
 
 import zio.*
-import zio.http.{Client, Scheme, URL}
+import zio.http.{Client, URL}
 
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
@@ -25,31 +27,7 @@ final case class BatchError(failedIds: List[String]) extends ScraperError:
 private case class IndexEntry(id: String, title: Title, url: URL)
 
 private def parseIndexUrl(rawUrl: String, path: Path, line: Int): Either[IndexError, URL] =
-  for
-    decodedUrl <- URL.decode(rawUrl)
-      .left.map(error => IndexError(path, line, s"invalid URL '$rawUrl': ${error.getMessage}"))
-    // Known zio-http 3.0.1 bug: mixed-case HTTP(S) decodes as Scheme.Custom.
-    // Explicitly normalize the scheme to preserve TLS and default-port handling:
-    // https://github.com/zio/zio-http/blob/v3.0.1/zio-http/shared/src/main/scala/zio/http/Scheme.scala#L76-L80
-    scheme <- decodedUrl.scheme
-      .filter(_ => decodedUrl.isAbsolute)
-      .map(_.encode)
-      .collect {
-        case value if value.equalsIgnoreCase("http")  => Scheme.HTTP
-        case value if value.equalsIgnoreCase("https") => Scheme.HTTPS
-      }
-      .toRight(IndexError(
-        path,
-        line,
-        s"invalid URL '$rawUrl': expected an absolute HTTP(S) URL"
-      ))
-    url = decodedUrl.scheme(scheme)
-    _ <- Either.cond(
-      url.host.exists(_.nonEmpty),
-      (),
-      IndexError(path, line, s"invalid URL '$rawUrl': missing host")
-    )
-  yield url
+  parseHttpUrl(rawUrl).left.map(error => IndexError(path, line, error.message))
 
 private def parseIndex(content: String, path: Path): Either[IndexError, List[IndexEntry]] =
   val lines = content.linesIterator.zipWithIndex.toList
@@ -176,7 +154,7 @@ private def scrapeEntry(
   cleanup: Path => IO[FileError, Unit]
 ): ZIO[Client, HttpError | ParseError | UnsupportedVendorError | FileError | ImageError, Unit] =
   for
-    listing <- scrape(entry.url)
+    listing <- scrapeTea(entry.url)
     info = listing.info
     _ <- Console
       .printLineError(

@@ -1,12 +1,13 @@
-package cz.dusanrychnovsky.myteacollection.scraper.parse
+package cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meileaf
 
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
+import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 
 import zio.*
 import zio.http.URL
 import zio.test.*
 
-object MeileafParserSpec extends ZIOSpecDefault:
+object TeaParserSpec extends ZIOSpecDefault:
 
   private val sampleUrl: URL =
     URL.decode("https://meileaf.com/tea/tea-jtic/").toOption.get

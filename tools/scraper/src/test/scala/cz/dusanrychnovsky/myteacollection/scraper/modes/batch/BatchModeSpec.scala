@@ -1,5 +1,6 @@
-package cz.dusanrychnovsky.myteacollection.scraper
+package cz.dusanrychnovsky.myteacollection.scraper.modes.batch
 
+import cz.dusanrychnovsky.myteacollection.scraper.Main
 import cz.dusanrychnovsky.myteacollection.scraper.render.*
 
 import zio.*

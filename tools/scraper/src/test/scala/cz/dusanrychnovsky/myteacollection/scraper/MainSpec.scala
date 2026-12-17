@@ -1,6 +1,8 @@
 package cz.dusanrychnovsky.myteacollection.scraper
 
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
+import cz.dusanrychnovsky.myteacollection.scraper.modes.tea.*
+import cz.dusanrychnovsky.myteacollection.scraper.modes.index.UnsupportedIndexVendorError
 
 import zio.*
 import zio.http.Client
@@ -20,6 +22,17 @@ object MainSpec extends ZIOSpecDefault:
           .map { err =>
             assertTrue(err == UnsupportedVendorError("example.com"))
           }
+      },
+      test("rejects index mode for vendors that only support tea-page scraping") {
+        for
+          err <- Main.program(Chunk("--index", "https://meileaf.com/teas/"))
+            .provide(Client.default.orDie)
+            .flip
+          output <- TestConsole.output
+        yield assertTrue(
+          err == UnsupportedIndexVendorError("meileaf.com"),
+          output.isEmpty
+        )
       },
       test("propagates CLI validation errors for empty args") {
         Main
@@ -77,6 +90,20 @@ object MainSpec extends ZIOSpecDefault:
         err == expected,
         output.isEmpty,
         outputErr.mkString == s"${expected.message}\n"
+      )
+    },
+    test("prints the index diagnostic to stderr without swallowing the failure") {
+      for
+        err <- Main.run.provide(
+          ZLayer.succeed(ZIOAppArgs(Chunk("--index", "https://meileaf.com/teas/"))),
+          Scope.default
+        ).flip
+        output    <- TestConsole.output
+        outputErr <- TestConsole.outputErr
+      yield assertTrue(
+        err == UnsupportedIndexVendorError("meileaf.com"),
+        output.isEmpty,
+        outputErr.mkString == s"${UnsupportedIndexVendorError("meileaf.com").message}\n"
       )
     }
   )

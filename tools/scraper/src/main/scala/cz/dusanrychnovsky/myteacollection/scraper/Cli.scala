@@ -1,9 +1,11 @@
 package cz.dusanrychnovsky.myteacollection.scraper
 
 import cz.dusanrychnovsky.myteacollection.scraper.render.OutputFormat
+import cz.dusanrychnovsky.myteacollection.scraper.parse.parseHttpUrl
 
 import zio.*
 import zio.cli.{Args, BuiltInOption, CliConfig, Command, CommandDirective, Exists, HelpDoc, Options}
+import zio.cli.{ValidationError, ValidationErrorType}
 import zio.http.URL
 
 import java.nio.file.Path
@@ -11,6 +13,7 @@ import java.nio.file.Path
 enum CliArgs:
   case SingleUrl(url: URL, format: OutputFormat)
   case Batch(rootDir: Path)
+  case Index(url: URL)
 
 enum CliResult:
   case Parsed(args: CliArgs)
@@ -33,6 +36,19 @@ private val batchOption =
       "Scrape missing teas from this directory's index.txt into JSON files and download their images."
     )
 
+private val indexOption =
+  Options
+    .text("index")
+    .mapOrFail(raw =>
+      parseHttpUrl(raw).left.map(error =>
+        ValidationError(ValidationErrorType.InvalidValue, HelpDoc.p(error.message))
+      )
+    )
+    .optional
+    .??(
+      "Print new tea URLs as TEA: <url>; remember seen URLs in the working directory."
+    )
+
 private val urlArgument =
   Args
     .text("url")
@@ -50,8 +66,8 @@ private val urlArgument =
     .??("Product URL from a supported e-shop.")
 
 private val command =
-  Command("scraper", formatOption ++ batchOption, urlArgument)
-    .withHelp("Scrape one product URL or missing teas from a collection index.")
+  Command("scraper", formatOption ++ batchOption ++ indexOption, urlArgument)
+    .withHelp("Scrape one product, a collection batch, or new tea URLs from a vendor index.")
 
 private val usage =
   (HelpDoc.h1("Usage") + command.synopsis.helpDoc + command.helpDoc).toPlaintext()
@@ -67,25 +83,34 @@ def parseArgs(args: Chunk[String]): IO[ArgError, CliResult] =
       )
     )
     .flatMap {
-      case CommandDirective.UserDefined(Nil, ((format, rootDir), url)) =>
-        (rootDir, url) match
-          case (Some(root), None) if root.toString.isEmpty =>
+      case CommandDirective.UserDefined(Nil, ((format, rootDir, indexUrl), url)) =>
+        (rootDir, indexUrl, url) match
+          case (_, Some(_), _) if rootDir.nonEmpty || url.nonEmpty || format.nonEmpty =>
+            ZIO.fail(ArgError(
+              "--index cannot be combined with --batch, --format, or a product URL",
+              usage
+            ))
+          case (None, Some(index), None) =>
+            ZIO.succeed(CliResult.Parsed(CliArgs.Index(index)))
+          case (Some(root), None, None) if root.toString.isEmpty =>
             ZIO.fail(ArgError("missing root directory for --batch", usage))
-          case (Some(root), None) if format.isEmpty =>
+          case (Some(root), None, None) if format.isEmpty =>
             ZIO.succeed(CliResult.Parsed(CliArgs.Batch(root)))
-          case (Some(_), None) =>
+          case (Some(_), None, None) =>
             ZIO.fail(ArgError(
               "--format cannot be used with --batch; batch output is always JSON",
               usage
             ))
-          case (Some(_), Some(_)) =>
+          case (Some(_), None, Some(_)) =>
             ZIO.fail(ArgError("choose either --batch <rootDir> or <url>, not both", usage))
-          case (None, Some(productUrl)) =>
+          case (None, None, Some(productUrl)) =>
             ZIO.succeed(
               CliResult.Parsed(CliArgs.SingleUrl(productUrl, format.getOrElse(OutputFormat.Json)))
             )
-          case (None, None) =>
-            ZIO.fail(ArgError("missing <url> or --batch <rootDir>", usage))
+          case (None, None, None) =>
+            ZIO.fail(ArgError("missing <url>, --batch <rootDir>, or --index <url>", usage))
+          case _ =>
+            ZIO.fail(ArgError("choose exactly one scraping mode", usage))
       case CommandDirective.UserDefined(leftover, _) =>
         ZIO.fail(ArgError(s"unexpected arguments: ${leftover.mkString(" ")}", usage))
       case CommandDirective.BuiltIn(BuiltInOption.ShowHelp(_, _)) =>

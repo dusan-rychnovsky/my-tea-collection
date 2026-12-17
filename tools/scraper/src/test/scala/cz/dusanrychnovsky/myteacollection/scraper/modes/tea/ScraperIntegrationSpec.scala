@@ -1,7 +1,8 @@
-package cz.dusanrychnovsky.myteacollection.scraper.parse
+package cz.dusanrychnovsky.myteacollection.scraper.modes.tea
 
 import cz.dusanrychnovsky.myteacollection.scraper.domain.*
 import cz.dusanrychnovsky.myteacollection.scraper.Main
+import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 
 import zio.*
 import zio.http.*
@@ -49,7 +50,7 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
     : ZIO[Client, HttpError | ParseError | UnsupportedVendorError, TeaListing] =
     for
       url     <- ZIO.fromEither(URL.decode(raw)).orDie
-      listing <- scrape(url)
+      listing <- scrapeTea(url)
     yield listing
 
   private def fixtureSpec = suite("Fixed HTML over HTTP")(
@@ -70,7 +71,7 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
     test("parses complete Meetea metadata and a single image without thumbnails") {
       for
         _       <- serveFixture(fixtureHtml)
-        listing <- scrape(fixtureUrl)
+        listing <- scrapeTea(fixtureUrl)
       yield assertTrue(
         listing.info == TeaInfo(
           title = Title("Esence 2014"),
@@ -95,7 +96,7 @@ object ScraperIntegrationSpec extends ZIOSpecDefault:
       val html = fixtureHtml.replace(fixtureImageUrl, "/cms/img/common/missing_images/big.png")
       for
         _       <- serveFixture(html)
-        listing <- scrape(fixtureUrl)
+        listing <- scrapeTea(fixtureUrl)
       yield assertTrue(
         listing.info.title == Title("Esence 2014"),
         listing.imageUrls.isEmpty

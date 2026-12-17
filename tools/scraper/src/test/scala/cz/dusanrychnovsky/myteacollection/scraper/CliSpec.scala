@@ -152,6 +152,60 @@ object CliSpec extends ZIOSpecDefault:
         }
       }.map(results => results.reduce(_ && _))
     },
+    test("accepts index mode with either option syntax and normalizes HTTP schemes and hosts") {
+      val indexUrl = "https://store.meetea.cz/novinky/"
+      ZIO.foreach(
+        List(
+          Chunk("--index", indexUrl),
+          Chunk(s"--index=$indexUrl"),
+          Chunk("--index", "HtTpS://STORE.MEETEA.CZ/novinky/"),
+          Chunk("--index", "HTTPS://STORE.MEETEA.CZ:443/novinky/")
+        )
+      ) { input =>
+        parseArgs(input).map { parsed =>
+          assertTrue(parsed == CliResult.Parsed(CliArgs.Index(URL.decode(indexUrl).toOption.get)))
+        }
+      }.map(results => results.reduce(_ && _))
+    },
+    test("preserves explicit non-default ports and path/query casing in index URLs") {
+      val expected = URL.decode("https://store.meetea.cz:8443/News/?Order=Newest").toOption.get
+      parseArgs(Chunk("--index", "HtTpS://STORE.MEETEA.CZ:8443/News/?Order=Newest"))
+        .map(parsed => assertTrue(parsed == CliResult.Parsed(CliArgs.Index(expected))))
+    },
+    test("rejects combining index mode with other modes, a product URL, or a format") {
+      val indexUrl = "https://store.meetea.cz/novinky/"
+      ZIO.foreach(
+        List(
+          Chunk("--index", indexUrl, rawUrl),
+          Chunk("--index", indexUrl, "--batch", "."),
+          Chunk("--batch=.", s"--index=$indexUrl"),
+          Chunk("--format=json", "--index", indexUrl),
+          Chunk("--index", indexUrl, "--format=text")
+        )
+      ) { input =>
+        parseArgs(input).flip.map(err => assertTrue(err.reason.contains("--index")))
+      }.map(results => results.reduce(_ && _))
+    },
+    test("rejects missing, invalid, duplicate, or extra index arguments") {
+      val indexUrl = "https://store.meetea.cz/novinky/"
+      ZIO.foreach(
+        List(
+          Chunk("--index"),
+          Chunk("--index="),
+          Chunk("--index", ""),
+          Chunk("--index", "/novinky/"),
+          Chunk("--index", "ftp://store.meetea.cz/novinky/"),
+          Chunk("--index", "https:///novinky/"),
+          Chunk("--index", "not a url"),
+          Chunk("--index", indexUrl, "--index", indexUrl),
+          Chunk("--index", indexUrl, "--other"),
+          Chunk("--INDEX", indexUrl),
+          Chunk("--index", indexUrl, rawUrl, rawUrl)
+        )
+      ) { input =>
+        parseArgs(input).flip.map(err => assertTrue(err.reason.nonEmpty))
+      }.map(results => results.reduce(_ && _))
+    },
     test("returns formatted usage for both help options without requiring a URL") {
       ZIO.foreach(List(Chunk("--help"), Chunk("-h"))) { input =>
         parseArgs(input).map { parsed =>
@@ -161,6 +215,7 @@ object CliSpec extends ZIOSpecDefault:
               usage.contains("scraper") &&
               usage.contains("--format") &&
               usage.contains("--batch") &&
+              usage.contains("--index") &&
               usage.contains("index.txt") &&
               usage.contains("json") &&
               usage.contains("text") &&
