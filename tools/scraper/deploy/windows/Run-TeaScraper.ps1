@@ -54,14 +54,14 @@ if ($Help) {
 if ($Notify) {
     if (-not $configuration.PSObject.Properties['GmailCredential'] -or
         $configuration.GmailCredential -isnot [pscredential] -or
-        -not $configuration.PSObject.Properties['Recipient'] -or
-        [string]::IsNullOrWhiteSpace($configuration.Recipient)) {
+        -not $configuration.PSObject.Properties['Recipients'] -or
+        [string]::IsNullOrWhiteSpace($configuration.Recipients)) {
         throw 'Invalid encrypted mail configuration; run Configure-TeaScraper.ps1 again.'
     }
     $startInfo.Arguments += ' --notify'
     $startInfo.EnvironmentVariables['TEA_GMAIL_ADDRESS'] = $configuration.GmailCredential.UserName
     $startInfo.EnvironmentVariables['TEA_GMAIL_APP_PASSWORD'] = $configuration.GmailCredential.GetNetworkCredential().Password
-    $startInfo.EnvironmentVariables['TEA_NOTIFY_TO'] = $configuration.Recipient
+    $startInfo.EnvironmentVariables['TEA_NOTIFY_TO'] = $configuration.Recipients
 }
 
 $process = [Diagnostics.Process]::new()

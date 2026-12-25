@@ -11,12 +11,16 @@ import zio.test.*
 import zio.test.TestAspect.*
 
 import java.util.Properties
+import java.io.{BufferedReader, InputStreamReader, OutputStreamWriter, PrintWriter}
+import java.net.{InetAddress, ServerSocket}
+import java.nio.charset.StandardCharsets.UTF_8
 import scala.jdk.CollectionConverters.*
 
 object GmailSpec extends ZIOSpecDefault:
 
   private val sender    = "sender@example.com"
   private val recipient = "recipient@example.com"
+  private val friend    = "friend@example.com"
   private val password  = "abcdefghijklmnop"
   private val url       = URL.decode("https://store.meetea.cz/shu-puer/new-tea/").toOption.get
   private val tea       = TeaIndexEntry(Title("Old Fashioned 2023"), url)
@@ -37,6 +41,7 @@ object GmailSpec extends ZIOSpecDefault:
         val server = new GreenMail(setup)
         server.setUser(sender, sender, password)
         server.setUser(recipient, recipient, password)
+        server.setUser(friend, friend, password)
         server.start()
         server
       }
@@ -50,17 +55,22 @@ object GmailSpec extends ZIOSpecDefault:
     properties
 
   def spec = suite("Gmail notifications")(
-    test("loads the configured recipient and normalizes the app password") {
+    test("loads the configured recipients and normalizes the app password") {
       configured(settings.updated("TEA_GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")).map { config =>
         assertTrue(
           config.address == sender,
-          config.recipient == recipient,
+          config.recipients == List(recipient),
           config.appPassword.stringValue == password,
           !config.toString.contains(password)
         )
       }
     },
-    test("rejects a missing recipient instead of defaulting to the sender") {
+    test("loads distinct comma-separated recipients in order") {
+      configured(settings.updated("TEA_NOTIFY_TO", s" $recipient , $friend, $recipient ")).map(
+        config => assertTrue(config.recipients == List(recipient, friend))
+      )
+    },
+    test("rejects missing recipients instead of defaulting to the sender") {
       configured(settings - "TEA_NOTIFY_TO").flip.map(error =>
         assertTrue(error.reason.contains("TEA_NOTIFY_TO"), !error.message.contains(password))
       )
@@ -75,6 +85,9 @@ object GmailSpec extends ZIOSpecDefault:
         settings.updated("TEA_NOTIFY_TO", "bad\r\nBcc: other@example.com")  -> "TEA_NOTIFY_TO",
         settings.updated("TEA_NOTIFY_TO", "")                               -> "TEA_NOTIFY_TO",
         settings.updated("TEA_NOTIFY_TO", "   ")                            -> "TEA_NOTIFY_TO",
+        settings.updated("TEA_NOTIFY_TO", s"$recipient,")                   -> "TEA_NOTIFY_TO",
+        settings.updated("TEA_NOTIFY_TO", s"$recipient,, $friend")          -> "TEA_NOTIFY_TO",
+        settings.updated("TEA_NOTIFY_TO", s"$recipient,not an address")     -> "TEA_NOTIFY_TO",
         settings.updated("TEA_GMAIL_APP_PASSWORD", "   ") -> "TEA_GMAIL_APP_PASSWORD"
       )
       ZIO.foreach(cases) { (values, key) =>
@@ -114,6 +127,82 @@ object GmailSpec extends ZIOSpecDefault:
           links.map(_.text) == List("Old Fashioned 2023"),
           links.map(_.attr("href")) == List(url.encode),
           document.select("br").size == 1
+        )
+      }
+    },
+    test("sends separate private emails to every configured recipient") {
+      ZIO.scoped {
+        for
+          server   <- smtpServer()
+          config   <- configured(settings.updated("TEA_NOTIFY_TO", s"$recipient,$friend"))
+          _        <- sendGmailNotification(config, tea, trustedTestProperties(server))
+          messages <- ZIO.attemptBlocking(server.getReceivedMessages.toList)
+          addressed = messages.map(_.getAllRecipients.toList.collect {
+            case address: InternetAddress => address.getAddress
+          })
+        yield assertTrue(
+          messages.size == 2,
+          addressed.toSet == Set(List(recipient), List(friend)),
+          messages.forall(_.getSubject == "Meetea: Old Fashioned 2023")
+        )
+      }
+    },
+    test("fails when a later SMTP submission is rejected after an earlier one succeeded") {
+      ZIO.scoped {
+        for
+          server <- ZIO.acquireRelease(ZIO.attemptBlocking {
+            val socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+            socket.setSoTimeout(5000)
+            socket
+          })(server => ZIO.attemptBlocking(server.close()).orDie)
+          receiver <- ZIO.attemptBlocking {
+            val socket = server.accept()
+            try
+              socket.setSoTimeout(5000)
+              val reader = new BufferedReader(new InputStreamReader(socket.getInputStream, UTF_8))
+              val writer = new PrintWriter(new OutputStreamWriter(socket.getOutputStream, UTF_8))
+              def reply(value: String): Unit =
+                writer.write(value + "\r\n")
+                writer.flush()
+              var accepted = 0
+              var inData   = false
+              var running  = true
+              reply("220 localhost test SMTP")
+              while running do
+                val line = reader.readLine()
+                if line == null then running = false
+                else if inData then
+                  if line == "." then
+                    accepted += 1
+                    inData = false
+                    reply("250 accepted")
+                else if line.startsWith("EHLO ") || line.startsWith("HELO ") then
+                  reply("250 localhost")
+                else if line.startsWith("MAIL FROM:") || line == "RSET" then
+                  reply("250 OK")
+                else if line.startsWith("RCPT TO:") then
+                  reply(if accepted == 0 then "250 OK" else "550 recipient rejected")
+                else if line == "DATA" then
+                  inData = true
+                  reply("354 send data")
+                else if line == "QUIT" then
+                  reply("221 goodbye")
+                  running = false
+                else reply("500 unexpected command")
+              accepted
+            finally socket.close()
+          }.forkScoped
+          config <- configured(settings.updated("TEA_NOTIFY_TO", s"$recipient,$friend"))
+          properties = smtpProperties("127.0.0.1", server.getLocalPort)
+          _          = properties.setProperty("mail.smtp.auth", "false")
+          _          = properties.setProperty("mail.smtp.starttls.enable", "false")
+          _          = properties.setProperty("mail.smtp.starttls.required", "false")
+          error    <- sendGmailNotification(config, tea, properties).flip
+          accepted <- receiver.join
+        yield assertTrue(
+          accepted == 1,
+          error.url == url,
+          error.reason.contains("SMTP delivery failed")
         )
       }
     },

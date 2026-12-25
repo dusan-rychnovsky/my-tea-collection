@@ -478,25 +478,29 @@ object IndexModeSpec extends ZIOSpecDefault:
         )
       }
     },
-    test("records successful sends, aborts on failure, and retries only unseen teas next run") {
+    test("checkpoints only after all recipients succeed and retries a partially delivered tea") {
       ZIO.scoped {
         val failedUrl = URL.decode(secondTea).toOption.get
         val failure   = MailError(failedUrl, "simulated SMTP failure")
         for
           root     <- temporaryRoot
           requests <- Ref.make(List.empty[String])
-          attempts <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[(String, String)])
           fail     <- Ref.make(true)
           _ <- respond(
             rawIndexUrl,
             ZIO.succeed(response(page(List(firstTea, secondTea, thirdTea)))),
             requests
           )
-          send = (_: GmailConfig, tea: TeaIndexEntry) =>
-            attempts.update(_ :+ tea.url.encode) *>
-              fail.get.flatMap(shouldFail =>
-                if shouldFail && tea.url == failedUrl then ZIO.fail(failure) else ZIO.unit
-              )
+          send = (config: GmailConfig, tea: TeaIndexEntry) =>
+            ZIO.foreachDiscard(config.recipients) { recipient =>
+              attempts.update(_ :+ (tea.url.encode, recipient)) *>
+                fail.get.flatMap(shouldFail =>
+                  if shouldFail && tea.url == failedUrl && recipient == "friend@example.com" then
+                    ZIO.fail(failure)
+                  else ZIO.unit
+                )
+            }
           error          <- runNotifyingIndex(root, send).flip
           failedState    <- read(root.resolve(stateName))
           failedAttempts <- attempts.get
@@ -511,7 +515,12 @@ object IndexModeSpec extends ZIOSpecDefault:
         yield assertTrue(
           error == failure,
           failedState == s"$firstTea\n",
-          failedAttempts == List(firstTea, secondTea),
+          failedAttempts == List(
+            (firstTea, "recipient@example.com"),
+            (firstTea, "friend@example.com"),
+            (secondTea, "recipient@example.com"),
+            (secondTea, "friend@example.com")
+          ),
           failedOutput.toList == List(s"First tea $firstTea\n"),
           retriedOutput.toList == List(
             s"First tea $firstTea\n",
@@ -521,6 +530,7 @@ object IndexModeSpec extends ZIOSpecDefault:
           repeatedOutput == retriedOutput,
           finalState == s"$firstTea\n$secondTea\n$thirdTea\n",
           finalAttempts == List(firstTea, secondTea, secondTea, thirdTea)
+            .flatMap(tea => List((tea, "recipient@example.com"), (tea, "friend@example.com")))
         )
       }
     },
@@ -610,7 +620,7 @@ object IndexModeSpec extends ZIOSpecDefault:
     Runtime.setConfigProvider(ConfigProvider.fromMap(Map(
       "TEA_GMAIL_ADDRESS"      -> "sender@example.com",
       "TEA_GMAIL_APP_PASSWORD" -> "abcdefghijklmnop",
-      "TEA_NOTIFY_TO"          -> "recipient@example.com"
+      "TEA_NOTIFY_TO"          -> "recipient@example.com,friend@example.com"
     )))
   )
 

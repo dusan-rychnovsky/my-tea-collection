@@ -52,7 +52,7 @@ object MainSpec extends ZIOSpecDefault:
           )
         }
       },
-      test("rejects missing notification credentials or recipient before scraping") {
+      test("rejects missing notification credentials or recipients before scraping") {
         val cases = List(
           Map.empty[String, String] -> "TEA_GMAIL_ADDRESS",
           Map(

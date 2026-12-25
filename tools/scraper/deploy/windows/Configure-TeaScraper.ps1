@@ -5,7 +5,7 @@ param(
     [string]$Sender,
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$Recipient,
+    [string]$Recipients,
     [Security.SecureString]$AppPassword,
     [string]$JavaPath,
     [string]$DataDirectory = (Join-Path $env:LOCALAPPDATA 'MyTeaCollectionScraper')
@@ -56,7 +56,7 @@ if ($AppPassword.Length -eq 0) {
 $configPath = Join-Path $DataDirectory 'mail.clixml'
 $configuration = [pscustomobject]@{
     GmailCredential = [pscredential]::new($Sender, $AppPassword)
-    Recipient = $Recipient
+    Recipients = $Recipients
     JavaPath = $JavaPath
 }
 # Export-Clixml encrypts SecureString values for this Windows user and machine.

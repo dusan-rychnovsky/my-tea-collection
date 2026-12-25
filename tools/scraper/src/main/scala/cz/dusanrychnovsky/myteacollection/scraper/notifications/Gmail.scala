@@ -12,7 +12,7 @@ import zio.http.URL
 import java.util.{Date, Properties}
 import scala.util.{Try, Using}
 
-final case class GmailConfig(address: String, appPassword: Config.Secret, recipient: String)
+final case class GmailConfig(address: String, appPassword: Config.Secret, recipients: ::[String])
 
 final case class NotificationConfigError(reason: String) extends ScraperError:
   def message: String = s"notification configuration error: $reason"
@@ -41,26 +41,40 @@ private def parseEmailAddress(raw: String, key: String): Either[NotificationConf
     )
   yield address.getAddress
 
+private def parseRecipients(raw: String): Either[NotificationConfigError, ::[String]] =
+  raw.split(",", -1).toList
+    .foldLeft[Either[NotificationConfigError, List[String]]](Right(Nil)) { (result, value) =>
+      for
+        addresses <- result
+        address   <- parseEmailAddress(value, "TEA_NOTIFY_TO")
+      yield address :: addresses
+    }.flatMap { addresses =>
+      addresses.reverse.distinct match
+        case head :: tail => Right(new ::(head, tail))
+        case Nil =>
+          Left(NotificationConfigError("TEA_NOTIFY_TO must contain at least one email address"))
+    }
+
 def loadGmailConfig: IO[NotificationConfigError, GmailConfig] =
   val values =
     for
-      address   <- ZIO.config(Config.string("TEA_GMAIL_ADDRESS"))
-      password  <- ZIO.config(Config.secret("TEA_GMAIL_APP_PASSWORD"))
-      recipient <- ZIO.config(Config.string("TEA_NOTIFY_TO"))
-    yield (address, password, recipient)
+      address    <- ZIO.config(Config.string("TEA_GMAIL_ADDRESS"))
+      password   <- ZIO.config(Config.secret("TEA_GMAIL_APP_PASSWORD"))
+      recipients <- ZIO.config(Config.string("TEA_NOTIFY_TO"))
+    yield (address, password, recipients)
   values.mapError(error => NotificationConfigError(error.toString)).flatMap {
-    case (rawAddress, rawPassword, rawRecipient) =>
+    case (rawAddress, rawPassword, rawRecipients) =>
       ZIO.fromEither {
         for
-          address   <- parseEmailAddress(rawAddress, "TEA_GMAIL_ADDRESS")
-          recipient <- parseEmailAddress(rawRecipient, "TEA_NOTIFY_TO")
+          address    <- parseEmailAddress(rawAddress, "TEA_GMAIL_ADDRESS")
+          recipients <- parseRecipients(rawRecipients)
           password = rawPassword.stringValue.filterNot(_.isWhitespace)
           _ <- Either.cond(
             password.nonEmpty,
             (),
             NotificationConfigError("TEA_GMAIL_APP_PASSWORD must not be empty")
           )
-        yield GmailConfig(address, Config.Secret(password), recipient)
+        yield GmailConfig(address, Config.Secret(password), recipients)
       }
   }
 
@@ -89,7 +103,6 @@ private[notifications] def sendGmailNotification(
     val session = Session.getInstance(properties)
     val message = new MimeMessage(session)
     message.setFrom(new InternetAddress(config.address, "My Tea Collection", "UTF-8"))
-    message.setRecipient(Message.RecipientType.TO, new InternetAddress(config.recipient))
     message.setSubject(s"Meetea: ${tea.title.value}", "UTF-8")
     val content = new Element("body")
     content.appendElement("p").text("Hi,")
@@ -102,10 +115,13 @@ private[notifications] def sendGmailNotification(
     signature.appendText("Du\u0161an")
     message.setContent(content.outerHtml, "text/html; charset=UTF-8")
     message.setSentDate(new Date())
-    message.saveChanges()
     Using.resource(session.getTransport("smtp")) { transport =>
       transport.connect(config.address, config.appPassword.stringValue)
-      transport.sendMessage(message, message.getAllRecipients)
+      config.recipients.foreach { recipient =>
+        message.setRecipient(Message.RecipientType.TO, new InternetAddress(recipient))
+        message.saveChanges()
+        transport.sendMessage(message, message.getAllRecipients)
+      }
     }
   }.mapError {
     case _: AuthenticationFailedException =>

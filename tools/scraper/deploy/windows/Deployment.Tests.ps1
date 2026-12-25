@@ -24,11 +24,11 @@ Describe 'Windows production deployment' {
         Mock Get-ScheduledTask { @() }
         Mock Register-ScheduledTask {}
         $secret = ConvertTo-SecureString $password -AsPlainText -Force
-        & $configure -Sender 'sender@example.com' -Recipient 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory
+        & $configure -Sender 'sender@example.com' -Recipients 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory
         $configPath = Join-Path $dataDirectory 'mail.clixml'
         $config = Import-Clixml -LiteralPath $configPath
         $config.GmailCredential.GetNetworkCredential().Password | Should Be $password
-        $config.Recipient | Should Be 'recipient@example.com'
+        $config.Recipients | Should Be 'recipient@example.com'
         [IO.File]::ReadAllText($configPath).Contains($password) | Should Be $false
         [IO.File]::ReadAllText($configPath).Contains("`r") | Should Be $false
         Assert-MockCalled Register-ScheduledTask -Times 1 -Exactly -Scope It -ParameterFilter {
@@ -60,7 +60,7 @@ param([switch]$Notify, [string]$DataDirectory)
         $previousCapture = $env:TEA_SCRAPER_TEST_ARGUMENT_CAPTURE
         try {
             $env:TEA_SCRAPER_TEST_ARGUMENT_CAPTURE = $capturePath
-            & $probeConfigure -Sender 'sender@example.com' -Recipient 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $trailingDirectory
+            & $probeConfigure -Sender 'sender@example.com' -Recipients 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $trailingDirectory
         } finally {
             $env:TEA_SCRAPER_TEST_ARGUMENT_CAPTURE = $previousCapture
         }
@@ -93,7 +93,7 @@ param([switch]$Notify, [string]$DataDirectory)
         Mock Get-ScheduledTask { [pscustomobject]@{ TaskName = 'MyTeaCollectionScraper'; Description = 'Unrelated task' } }
         Mock Register-ScheduledTask {}
         $secret = ConvertTo-SecureString $password -AsPlainText -Force
-        { & $configure -Sender 'sender@example.com' -Recipient 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory } | Should Throw 'unrelated scheduled task'
+        { & $configure -Sender 'sender@example.com' -Recipients 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory } | Should Throw 'unrelated scheduled task'
         Assert-MockCalled Register-ScheduledTask -Times 0 -Exactly -Scope It
         Test-Path -LiteralPath (Join-Path $dataDirectory 'mail.clixml') | Should Be $false
     }
@@ -103,15 +103,15 @@ param([switch]$Notify, [string]$DataDirectory)
             Mock Get-ScheduledTask { @() }
             Mock Register-ScheduledTask {}
             $secret = ConvertTo-SecureString $password -AsPlainText -Force
-            & $configure -Sender 'sender@example.com' -Recipient 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory
+            & $configure -Sender 'sender@example.com' -Recipients 'recipient@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory
             Mock Export-Clixml {
                 [IO.File]::WriteAllText($LiteralPath, 'incomplete')
                 throw 'simulated configuration write failure'
             }
-            { & $configure -Sender 'sender@example.com' -Recipient 'other@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory } | Should Throw 'simulated configuration write failure'
+            { & $configure -Sender 'sender@example.com' -Recipients 'other@example.com' -AppPassword $secret -JavaPath $javaPath -DataDirectory $dataDirectory } | Should Throw 'simulated configuration write failure'
             $config = Import-Clixml -LiteralPath (Join-Path $dataDirectory 'mail.clixml')
             $config.GmailCredential.GetNetworkCredential().Password | Should Be $password
-            $config.Recipient | Should Be 'recipient@example.com'
+            $config.Recipients | Should Be 'recipient@example.com'
             @(Get-ChildItem -LiteralPath $dataDirectory -Filter '*.tmp').Count | Should Be 0
             Assert-MockCalled Register-ScheduledTask -Times 1 -Exactly -Scope It
         }
@@ -136,7 +136,7 @@ param([switch]$Notify, [string]$DataDirectory)
         [pscustomobject]@{
             JavaPath = $javaPath
             GmailCredential = [pscredential]::new('sender@example.com', $secret)
-            Recipient = 'recipient@example.com'
+            Recipients = 'recipient@example.com,friend@example.com'
         } | Export-Clixml -LiteralPath (Join-Path $dataDirectory 'mail.clixml') -Depth 4
         $output = & $powershellPath -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Notify -IndexUrl 'https://example.com/' -DataDirectory $dataDirectory 2>&1
         $LASTEXITCODE | Should Be 1
@@ -152,8 +152,22 @@ param([switch]$Notify, [string]$DataDirectory)
         [pscustomobject]@{
             JavaPath = $javaPath
             GmailCredential = $password
-            Recipient = 'recipient@example.com'
+            Recipients = 'recipient@example.com'
         } | Export-Clixml -LiteralPath (Join-Path $dataDirectory 'mail.clixml')
+        $output = & $powershellPath -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Notify -DataDirectory $dataDirectory 2>&1
+        $LASTEXITCODE | Should Be 1
+        ($output -join "`n") | Should Match 'Invalid encrypted mail configuration'
+        ($output -join "`n").Contains($password) | Should Be $false
+    }
+
+    It 'rejects the old singular configuration field without a compatibility fallback' {
+        New-Item -ItemType Directory -Path $dataDirectory | Out-Null
+        $secret = ConvertTo-SecureString $password -AsPlainText -Force
+        [pscustomobject]@{
+            JavaPath = $javaPath
+            GmailCredential = [pscredential]::new('sender@example.com', $secret)
+            Recipient = 'recipient@example.com'
+        } | Export-Clixml -LiteralPath (Join-Path $dataDirectory 'mail.clixml') -Depth 4
         $output = & $powershellPath -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -Notify -DataDirectory $dataDirectory 2>&1
         $LASTEXITCODE | Should Be 1
         ($output -join "`n") | Should Match 'Invalid encrypted mail configuration'

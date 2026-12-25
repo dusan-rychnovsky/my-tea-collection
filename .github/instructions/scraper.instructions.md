@@ -70,7 +70,7 @@ Run `--index <url>` (or `--index=<url>`) with an absolute HTTP(S) listing URL. I
 
 ### Gmail notifications
 
-Add `--notify` to index mode to send one email per new tea. Enabling notifications is rejected without `--index`; other modes never require mail configuration. Omitting it preserves the normal index behavior. Both modes print `<name> <url>` records.
+Add `--notify` to index mode to send one private email to each configured recipient per new tea. Enabling notifications is rejected without `--index`; other modes never require mail configuration. Omitting it preserves the normal index behavior. Both modes print `<name> <url>` records.
 
 The subject is `Meetea: <displayed-product-name>`. The UTF-8 HTML body reads:
 
@@ -91,7 +91,7 @@ Configure these environment variables locally:
 | -------- | ------- |
 | `TEA_GMAIL_ADDRESS` | Gmail account used for SMTP authentication and the From address. |
 | `TEA_GMAIL_APP_PASSWORD` | Gmail app password, not the normal account password. Spaces in the displayed app password are ignored. |
-| `TEA_NOTIFY_TO` | Required recipient email address. Missing, empty, or invalid values fail explicitly; there is no sender-address fallback. |
+| `TEA_NOTIFY_TO` | Required comma-separated recipient addresses, e.g. `me@example.com,friend@example.com`. At least one is required; missing, empty, or invalid entries fail explicitly. Duplicates are removed in order, and there is no sender-address fallback. A single address is a one-element list; commas always separate recipients. |
 
 Enable [Google 2-Step Verification](https://support.google.com/accounts/answer/185833) and create an [app password](https://myaccount.google.com/apppasswords) once in your normal browser. No interactive sign-in, verification code, or approval is required on each cron run. If Google revokes the app password, including after an account-password change, generate a replacement and update local configuration. App passwords may be unavailable for accounts with Advanced Protection or other account restrictions.
 
@@ -101,8 +101,9 @@ Delivery is deliberately blocking and fail-fast:
 
 - Validate configuration before fetching the index or changing history.
 - Crawl every page successfully before sending anything. Ignore URLs already in the existing seen-history file; enabling notifications does not resend previously seen teas.
-- Hold the history lock across all three stages. Process new teas sequentially: send the email, print the console line, then checkpoint the URL through `SeenTeas`. A later failure aborts immediately with a nonzero exit; earlier completed checkpoints remain, and failed/unattempted teas remain unseen.
-- There is no queue or internal retry. The next cron run can retry unseen teas only if they are still in the listing. An SMTP acceptance followed by a crash or history-write failure can cause a duplicate on a later run; email delivery and the local file cannot be committed atomically.
+- Hold the history lock across all three stages. Process new teas sequentially: send a separate email to every recipient, print the console line only after all submissions succeed, then checkpoint the URL through `SeenTeas`. Each email contains only its recipient in `To`. The SMTP connection is reused for that tea's sequential sends. Any failure aborts immediately with a nonzero exit; earlier completed tea checkpoints remain, and failed/unattempted teas remain unseen.
+- All recipients share the same URL-only history, not separate per-recipient checkpoints. If one recipient received an email before a later recipient's submission failed, the next poll can send that tea to all recipients again. Adding a recipient does not replay already-seen teas.
+- There is no queue or internal retry. The next cron run can retry unseen teas only if they are still in the listing. An SMTP acceptance followed by a crash or history-write failure can cause a duplicate on a later run; email delivery and the local file cannot be committed atomically. SMTP acceptance is the blocking success boundary; delayed bounces or spam-folder placement cannot retroactively fail a completed run.
 - Print each `<name> <url>` result during processing, after its notification succeeds and before its URL checkpoint. On a later failure, earlier results have already been printed. Gmail accepting a message is not a guarantee of inbox placement.
 
 The private sender overload allows local SMTP tests; production host, port, authentication, and TLS requirements are not user-disableable settings. Passwords use ZIO's redacted `Config.Secret`. JavaMail operations run at the blocking-effect boundary and translate failures into `MailError`, with authentication diagnostics that do not echo credentials.
@@ -140,7 +141,7 @@ $app = Join-Path $env:LOCALAPPDATA 'Programs\MyTeaCollectionScraper'
 New-Item -ItemType Directory -Force -Path $app | Out-Null
 Copy-Item -LiteralPath '.\target\scala-3.8.3\tea-scraper.jar' -Destination $app
 Copy-Item -LiteralPath '.\deploy\windows\Configure-TeaScraper.ps1', '.\deploy\windows\Run-TeaScraper.ps1' -Destination $app
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$app\Configure-TeaScraper.ps1" -Sender 'sender@gmail.com' -Recipient 'recipient@gmail.com'
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$app\Configure-TeaScraper.ps1" -Sender 'sender@gmail.com' -Recipients 'recipient@gmail.com'
 ```
 
 Enter the sender account's app password in that local window's secure prompt, never in command arguments or chat. The script resolves and stores an absolute Java executable path; `-JavaPath` can select another installation. It refuses to overwrite an unrelated scheduled task with the same name.
@@ -150,11 +151,13 @@ Production files are separate from development/IntelliJ:
 | Location | Contents |
 | -------- | -------- |
 | `%LOCALAPPDATA%\Programs\MyTeaCollectionScraper` | Installed JAR and runtime scripts. |
-| `%LOCALAPPDATA%\MyTeaCollectionScraper\mail.clixml` | Encrypted Gmail credential, recipient, and Java executable path. |
+| `%LOCALAPPDATA%\MyTeaCollectionScraper\mail.clixml` | Encrypted Gmail credential, comma-separated recipients, and Java executable path. |
 | `%LOCALAPPDATA%\MyTeaCollectionScraper\state` | Production working directory and URL-only seen-tea history. |
 | `%LOCALAPPDATA%\MyTeaCollectionScraper\logs` | Daily UTF-8/LF stdout/stderr logs with exit status. |
 
 The password is encrypted for the configuring Windows user on that machine. Do not commit the configuration, copy it between users/machines, or reuse IntelliJ's test-state directory. Reconfigure locally after a password change or moving machines. The first production poll starts with independent empty history and can notify every currently discovered entry.
+
+The Windows setup's `-Recipients` string accepts the same comma-separated addresses as `TEA_NOTIFY_TO`, e.g. `-Recipients 'me@gmail.com,friend@example.com'`. The stored field is also `Recipients`; there is no legacy alias or singular-field fallback. Migrate existing local configurations before updating the launcher. Standard PowerShell unique-prefix parameter abbreviations still apply. The launcher passes the recipients string to the app without creating per-recipient state.
 
 The task is named `MyTeaCollectionScraper`. It starts at the next whole hour and repeats every hour while that user is logged in, including when the screen is locked. It does not require a Windows password and does not run while logged out or powered off. It does not force the PC awake; `StartWhenAvailable` enables catch-up after missed schedules when possible. Overlapping task invocations are ignored; the app's state lock also protects against competing manual runs. No extra mail retries are introduced.
 
@@ -190,7 +193,7 @@ Tests hitting real vendor URLs live in `src/test/scala/` alongside unit tests an
 
 Tests mirror the `modes/` and `parse/` packages, including vendor parser specs under `parse/vendors/`. `IndexParserSpec` covers title/URL extraction, missing titles, category filtering, canonicalization, pagination, and URL-based deduplication despite different titles. `IndexModeSpec` runs CLI-to-HTTP-to-filesystem scenarios with temporary working directories, including named console records, first/repeated/addition/disappearance/reappearance runs, multi-page deduplication, unchanged plain-URL history, failed later pages, corrupt/unreadable state, and lock refusal/retry. Its separate tagged live smoke test fetches Meetea's current news page.
 
-`GmailSpec` uses a scoped, non-forwarding GreenMail server on an ephemeral loopback port to exercise exact email subjects, HTML body/link text and URLs, Unicode and HTML escaping, authenticated STARTTLS delivery, wrong credentials, untrusted certificates, and refusal to downgrade to plaintext. Its self-signed-certificate trust overrides exist only in tests. Config tests use a scoped ZIO config provider, never the developer's real credentials. Index notification tests verify titles reaching the sender, send-before-record ordering, immediate abort, partial successful progress, and retrying only still-unseen teas on a later invocation. No test sends real Gmail messages.
+`GmailSpec` uses a scoped, non-forwarding GreenMail server on an ephemeral loopback port to exercise exact email subjects, HTML body/link text and URLs, Unicode and HTML escaping, private multi-recipient delivery, authenticated STARTTLS, wrong credentials, untrusted certificates, and refusal to downgrade to plaintext. A bounded scripted loopback SMTP server isolates rejection of a second submission after accepting the first; plaintext is enabled only for that test seam, never production. Config tests use a scoped ZIO config provider, never the developer's real credentials. Index notification tests verify titles reaching the sender, all-recipient success before a shared checkpoint, immediate abort, partial successful progress, and retrying only still-unseen teas on a later invocation. No test sends real Gmail messages.
 
 Index-mode integration tests verify email-before-print-before-checkpoint order, disabled notifications, no console record or checkpoint on mail failure, side-effect-free discovery, per-tea progress and output before checkpoint failures. Keep discovery independent of processing and checkpoint implementation.
 
