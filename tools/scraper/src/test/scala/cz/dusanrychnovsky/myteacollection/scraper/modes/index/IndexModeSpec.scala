@@ -1,6 +1,8 @@
 package cz.dusanrychnovsky.myteacollection.scraper.modes.index
 
 import cz.dusanrychnovsky.myteacollection.scraper.Main
+import cz.dusanrychnovsky.myteacollection.scraper.domain.{TeaIndexEntry, Title}
+import cz.dusanrychnovsky.myteacollection.scraper.notifications.*
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 import cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meetea.parseMeeteaIndex
 
@@ -22,10 +24,18 @@ object IndexModeSpec extends ZIOSpecDefault:
   private val secondTea   = "https://store.meetea.cz/bily-caj/second/"
   private val thirdTea    = "https://store.meetea.cz/zluty-caj/third/"
   private val stateName   = ".scraper-seen-teas.txt"
+  private val titles = Map(
+    firstTea  -> "First tea",
+    secondTea -> "Second tea",
+    thirdTea  -> "Third tea"
+  )
 
   private def page(urls: List[String], next: Option[String] = None): String =
     val cards = urls.map { url =>
-      s"""<div class="product" data-micro="product"><a class="name" href="$url">Tea</a></div>"""
+      s"""<div class="product" data-micro="product"><a class="name" href="$url">${titles.getOrElse(
+          url,
+          "Tea"
+        )}</a></div>"""
     }.mkString
     val pagination = next.fold("")(url => s"""<a rel="next" href="$url">Next</a>""")
     s"""<html><body><div id="products">$cards</div>$pagination</body></html>"""
@@ -62,7 +72,69 @@ object IndexModeSpec extends ZIOSpecDefault:
   private def runIndex(root: FilePath, url: String = rawIndexUrl) =
     Main.program(Chunk("--index", url), root)
 
+  private def runNotifyingIndex(
+    root: FilePath,
+    send: (GmailConfig, TeaIndexEntry) => IO[MailError, Unit]
+  ) =
+    runIndexMode(
+      URL.decode(rawIndexUrl).toOption.get,
+      root,
+      true,
+      send
+    )
+
   private def offlineSpec = suite("Filesystem and HTTP integration")(
+    test("discovery returns only new URLs without processing or changing history") {
+      ZIO.scoped {
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          _        <- write(root.resolve(stateName), s"$firstTea\n")
+          _ <- respond(
+            rawIndexUrl,
+            ZIO.succeed(response(page(List(firstTea, secondTea, secondTea)))),
+            requests
+          )
+          fresh <- scrapeIndex(
+            URL.decode(rawIndexUrl).toOption.get,
+            Set(URL.decode(firstTea).toOption.get)
+          )
+          saved  <- read(root.resolve(stateName))
+          output <- TestConsole.output
+        yield assertTrue(
+          fresh == List(TeaIndexEntry(Title("Second tea"), URL.decode(secondTea).toOption.get)),
+          saved == s"$firstTea\n",
+          output.isEmpty
+        )
+      }
+    },
+    test("prints and checkpoints without calling the sender when notifications are disabled") {
+      ZIO.scoped {
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          _ <-
+            respond(rawIndexUrl, ZIO.succeed(response(page(List(firstTea, secondTea)))), requests)
+          _ <- runIndexMode(
+            URL.decode(rawIndexUrl).toOption.get,
+            root,
+            false,
+            (_, tea) => attempts.update(_ :+ tea.url.encode)
+          ).provideSome[Client](Runtime.setConfigProvider(ConfigProvider.fromMap(Map.empty[
+            String,
+            String
+          ])))
+          calls  <- attempts.get
+          output <- TestConsole.output
+          saved  <- read(root.resolve(stateName))
+        yield assertTrue(
+          calls.isEmpty,
+          output.toList == List(s"First tea $firstTea\n", s"Second tea $secondTea\n"),
+          saved == s"$firstTea\n$secondTea\n"
+        )
+      }
+    },
     test("reports each URL once, including teas added in a new category") {
       ZIO.scoped {
         for
@@ -87,13 +159,13 @@ object IndexModeSpec extends ZIOSpecDefault:
           errors          <- TestConsole.outputErr
           calls           <- requests.get
         yield assertTrue(
-          firstOutput.toList == List(s"TEA: $firstTea\n", s"TEA: $secondTea\n"),
+          firstOutput.toList == List(s"First tea $firstTea\n", s"Second tea $secondTea\n"),
           firstState == s"$firstTea\n$secondTea\n",
           unchangedOutput == firstOutput,
           addedOutput.toList == List(
-            s"TEA: $firstTea\n",
-            s"TEA: $secondTea\n",
-            s"TEA: $thirdTea\n"
+            s"First tea $firstTea\n",
+            s"Second tea $secondTea\n",
+            s"Third tea $thirdTea\n"
           ),
           finalOutput == addedOutput,
           finalState == s"$firstTea\n$secondTea\n$thirdTea\n",
@@ -113,14 +185,20 @@ object IndexModeSpec extends ZIOSpecDefault:
             ZIO.succeed(response(page(List(firstTea), Some(nextPageUrl)))),
             requests
           )
-          _ <-
-            respond(nextPageUrl, ZIO.succeed(response(page(List(firstTea, secondTea)))), requests)
+          _ <- respond(
+            nextPageUrl,
+            ZIO.succeed(response(page(List(firstTea, secondTea)).replace(
+              "First tea",
+              "Changed title"
+            ))),
+            requests
+          )
           _      <- runIndex(root)
           output <- TestConsole.output
           saved  <- read(root.resolve(stateName))
           calls  <- requests.get
         yield assertTrue(
-          output.toList == List(s"TEA: $firstTea\n", s"TEA: $secondTea\n"),
+          output.toList == List(s"First tea $firstTea\n", s"Second tea $secondTea\n"),
           saved == s"$firstTea\n$secondTea\n",
           calls == List(rawIndexUrl, nextPageUrl)
         )
@@ -139,7 +217,7 @@ object IndexModeSpec extends ZIOSpecDefault:
           output <- TestConsole.output
           saved  <- read(root.resolve(stateName))
         yield assertTrue(
-          output.toList == List(s"TEA: $firstTea\n", s"TEA: $secondTea\n"),
+          output.toList == List(s"First tea $firstTea\n", s"Second tea $secondTea\n"),
           saved == s"$firstTea\n$secondTea\n"
         )
       }
@@ -311,7 +389,7 @@ object IndexModeSpec extends ZIOSpecDefault:
             case _                     => false,
           lockedOutput.isEmpty,
           lockedState == s"$firstTea\n",
-          output.toList == List(s"TEA: $secondTea\n"),
+          output.toList == List(s"Second tea $secondTea\n"),
           saved == s"$firstTea\n$secondTea\n"
         )
       }
@@ -339,6 +417,203 @@ object IndexModeSpec extends ZIOSpecDefault:
     }
   ).provide(TestClient.layer)
 
+  private def notificationSpec = suite("Blocking notifications")(
+    test("sends each email before printing and checkpointing that tea") {
+      ZIO.scoped {
+        for
+          root      <- temporaryRoot
+          requests  <- Ref.make(List.empty[String])
+          snapshots <- Ref.make(List.empty[(String, String, List[String], String)])
+          _         <- write(root.resolve(stateName), s"$firstTea\n")
+          _ <- respond(
+            rawIndexUrl,
+            ZIO.succeed(response(page(List(firstTea, secondTea, thirdTea)))),
+            requests
+          )
+          _ <- runNotifyingIndex(
+            root,
+            (_, tea) =>
+              for
+                output <- TestConsole.output
+                saved  <- read(root.resolve(stateName)).orDie
+                _ <- snapshots.update(_ :+ (tea.title.value, tea.url.encode, output.toList, saved))
+              yield ()
+          )
+          beforeSend <- snapshots.get
+          output     <- TestConsole.output
+          saved      <- read(root.resolve(stateName))
+        yield assertTrue(
+          beforeSend == List(
+            ("Second tea", secondTea, Nil, s"$firstTea\n"),
+            ("Third tea", thirdTea, List(s"Second tea $secondTea\n"), s"$firstTea\n$secondTea\n")
+          ),
+          output.toList == List(s"Second tea $secondTea\n", s"Third tea $thirdTea\n"),
+          saved == s"$firstTea\n$secondTea\n$thirdTea\n"
+        )
+      }
+    },
+    test("a sender defect does not checkpoint the current tea or process later teas") {
+      ZIO.scoped {
+        val failure = new java.io.IOException("simulated sender failure")
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          _ <-
+            respond(rawIndexUrl, ZIO.succeed(response(page(List(firstTea, secondTea)))), requests)
+          result <- runNotifyingIndex(
+            root,
+            (_, tea) => attempts.update(_ :+ tea.url.encode) *> ZIO.die(failure)
+          ).exit
+          calls  <- attempts.get
+          output <- TestConsole.output
+          exists <- ZIO.attemptBlocking(Files.exists(root.resolve(stateName)))
+        yield assertTrue(
+          result match
+            case Exit.Failure(cause) => cause.dieOption.contains(failure)
+            case _                   => false,
+          calls == List(firstTea),
+          output.isEmpty,
+          !exists
+        )
+      }
+    },
+    test("records successful sends, aborts on failure, and retries only unseen teas next run") {
+      ZIO.scoped {
+        val failedUrl = URL.decode(secondTea).toOption.get
+        val failure   = MailError(failedUrl, "simulated SMTP failure")
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          fail     <- Ref.make(true)
+          _ <- respond(
+            rawIndexUrl,
+            ZIO.succeed(response(page(List(firstTea, secondTea, thirdTea)))),
+            requests
+          )
+          send = (_: GmailConfig, tea: TeaIndexEntry) =>
+            attempts.update(_ :+ tea.url.encode) *>
+              fail.get.flatMap(shouldFail =>
+                if shouldFail && tea.url == failedUrl then ZIO.fail(failure) else ZIO.unit
+              )
+          error          <- runNotifyingIndex(root, send).flip
+          failedState    <- read(root.resolve(stateName))
+          failedAttempts <- attempts.get
+          failedOutput   <- TestConsole.output
+          _              <- fail.set(false)
+          _              <- runNotifyingIndex(root, send)
+          retriedOutput  <- TestConsole.output
+          _              <- runNotifyingIndex(root, send)
+          repeatedOutput <- TestConsole.output
+          finalState     <- read(root.resolve(stateName))
+          finalAttempts  <- attempts.get
+        yield assertTrue(
+          error == failure,
+          failedState == s"$firstTea\n",
+          failedAttempts == List(firstTea, secondTea),
+          failedOutput.toList == List(s"First tea $firstTea\n"),
+          retriedOutput.toList == List(
+            s"First tea $firstTea\n",
+            s"Second tea $secondTea\n",
+            s"Third tea $thirdTea\n"
+          ),
+          repeatedOutput == retriedOutput,
+          finalState == s"$firstTea\n$secondTea\n$thirdTea\n",
+          finalAttempts == List(firstTea, secondTea, secondTea, thirdTea)
+        )
+      }
+    },
+    test("does not send notifications when a later index page fails") {
+      ZIO.scoped {
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          _ <- respond(
+            rawIndexUrl,
+            ZIO.succeed(response(page(List(firstTea), Some(nextPageUrl)))),
+            requests
+          )
+          _ <- respond(
+            nextPageUrl,
+            ZIO.succeed(response(page(List(secondTea))).status(Status.ServiceUnavailable)),
+            requests
+          )
+          error <- runNotifyingIndex(
+            root,
+            (_, tea) => attempts.update(_ :+ tea.url.encode)
+          ).flip
+          calls  <- attempts.get
+          exists <- ZIO.attemptBlocking(Files.exists(root.resolve(stateName)))
+        yield assertTrue(
+          error == HttpError.UnexpectedStatus(
+            URL.decode(nextPageUrl).toOption.get,
+            Status.ServiceUnavailable
+          ),
+          calls.isEmpty,
+          !exists
+        )
+      }
+    },
+    test("aborts later emails if history cannot be saved after a successful send") {
+      ZIO.scoped {
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          _ <-
+            respond(rawIndexUrl, ZIO.succeed(response(page(List(firstTea, secondTea)))), requests)
+          error <- runNotifyingIndex(
+            root,
+            (_, tea) =>
+              attempts.update(_ :+ tea.url.encode) *>
+                ZIO.attemptBlocking(Files.createDirectory(root.resolve(stateName))).orDie.unit
+          ).flip
+          calls  <- attempts.get
+          output <- TestConsole.output
+        yield assertTrue(
+          error match
+            case StateError(path, reason) => path == root.resolve(stateName) && reason.nonEmpty
+            case _                        => false,
+          calls == List(firstTea),
+          output.toList == List(s"First tea $firstTea\n")
+        )
+      }
+    },
+    test("a failed first email leaves history unchanged and aborts later notifications") {
+      ZIO.scoped {
+        for
+          root     <- temporaryRoot
+          requests <- Ref.make(List.empty[String])
+          attempts <- Ref.make(List.empty[String])
+          _ <-
+            respond(rawIndexUrl, ZIO.succeed(response(page(List(firstTea, secondTea)))), requests)
+          error <- runNotifyingIndex(
+            root,
+            (_, tea) =>
+              attempts.update(_ :+ tea.url.encode) *> ZIO.fail(MailError(tea.url, "send failed"))
+          ).flip
+          calls  <- attempts.get
+          output <- TestConsole.output
+          exists <- ZIO.attemptBlocking(Files.exists(root.resolve(stateName)))
+        yield assertTrue(
+          error == MailError(URL.decode(firstTea).toOption.get, "send failed"),
+          calls == List(firstTea),
+          output.isEmpty,
+          !exists
+        )
+      }
+    }
+  ).provide(
+    TestClient.layer,
+    Runtime.setConfigProvider(ConfigProvider.fromMap(Map(
+      "TEA_GMAIL_ADDRESS"      -> "sender@example.com",
+      "TEA_GMAIL_APP_PASSWORD" -> "abcdefghijklmnop",
+      "TEA_NOTIFY_TO"          -> "recipient@example.com"
+    )))
+  )
+
   private def liveSpec = suite("Live Meetea index")(
     test("extracts tea links from the current news listing") {
       val url = URL.decode(rawIndexUrl).toOption.get
@@ -346,12 +621,13 @@ object IndexModeSpec extends ZIOSpecDefault:
         html <- fetch(url)
         page <- parseMeeteaIndex(html, url)
       yield assertTrue(
-        page.teaUrls.distinct == page.teaUrls,
-        page.teaUrls.forall(url =>
-          url.host.contains("store.meetea.cz") && url.queryParams.isEmpty && url.fragment.isEmpty
+        page.teas.distinctBy(_.url) == page.teas,
+        page.teas.forall(tea =>
+          tea.title.value.nonEmpty && tea.url.host.contains("store.meetea.cz") &&
+            tea.url.queryParams.isEmpty && tea.url.fragment.isEmpty
         )
       )
     }
   ).provide(Client.default) @@ withLiveClock @@ tag("integration")
 
-  def spec = suite("Index mode")(offlineSpec, liveSpec)
+  def spec = suite("Index mode")(offlineSpec, notificationSpec, liveSpec)

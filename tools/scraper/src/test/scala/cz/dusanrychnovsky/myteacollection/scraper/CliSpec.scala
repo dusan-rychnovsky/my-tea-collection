@@ -163,14 +163,43 @@ object CliSpec extends ZIOSpecDefault:
         )
       ) { input =>
         parseArgs(input).map { parsed =>
-          assertTrue(parsed == CliResult.Parsed(CliArgs.Index(URL.decode(indexUrl).toOption.get)))
+          assertTrue(parsed == CliResult.Parsed(CliArgs.Index(
+            URL.decode(indexUrl).toOption.get,
+            false
+          )))
         }
       }.map(results => results.reduce(_ && _))
     },
     test("preserves explicit non-default ports and path/query casing in index URLs") {
       val expected = URL.decode("https://store.meetea.cz:8443/News/?Order=Newest").toOption.get
       parseArgs(Chunk("--index", "HtTpS://STORE.MEETEA.CZ:8443/News/?Order=Newest"))
-        .map(parsed => assertTrue(parsed == CliResult.Parsed(CliArgs.Index(expected))))
+        .map(parsed => assertTrue(parsed == CliResult.Parsed(CliArgs.Index(expected, false))))
+    },
+    test("enables email only when --notify accompanies index mode") {
+      val indexUrl = "https://store.meetea.cz/novinky/"
+      ZIO.foreach(
+        List(Chunk("--index", indexUrl, "--notify"), Chunk("--notify", s"--index=$indexUrl"))
+      ) { input =>
+        parseArgs(input).map(parsed =>
+          assertTrue(parsed == CliResult.Parsed(CliArgs.Index(
+            URL.decode(indexUrl).toOption.get,
+            true
+          )))
+        )
+      }.map(_.reduce(_ && _))
+    },
+    test("rejects notifications without index mode and invalid notification flags") {
+      ZIO.foreach(
+        List(
+          Chunk("--notify"),
+          Chunk("--notify", rawUrl),
+          Chunk("--batch=.", "--notify"),
+          Chunk("--index", rawUrl, "--notify", "--notify"),
+          Chunk("--index", rawUrl, "--NOTIFY")
+        )
+      ) { input =>
+        parseArgs(input).flip.map(error => assertTrue(error.reason.nonEmpty))
+      }.map(_.reduce(_ && _))
     },
     test("rejects combining index mode with other modes, a product URL, or a format") {
       val indexUrl = "https://store.meetea.cz/novinky/"
@@ -216,6 +245,7 @@ object CliSpec extends ZIOSpecDefault:
               usage.contains("--format") &&
               usage.contains("--batch") &&
               usage.contains("--index") &&
+              usage.contains("--notify") &&
               usage.contains("index.txt") &&
               usage.contains("json") &&
               usage.contains("text") &&

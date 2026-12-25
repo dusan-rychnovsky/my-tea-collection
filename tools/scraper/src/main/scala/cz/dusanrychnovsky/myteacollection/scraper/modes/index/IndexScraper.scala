@@ -1,14 +1,12 @@
 package cz.dusanrychnovsky.myteacollection.scraper.modes.index
 
 import cz.dusanrychnovsky.myteacollection.scraper.ScraperError
-import cz.dusanrychnovsky.myteacollection.scraper.domain.TeaIndexPage
+import cz.dusanrychnovsky.myteacollection.scraper.domain.{TeaIndexEntry, TeaIndexPage}
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 import cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meetea.parseMeeteaIndex
 
 import zio.*
 import zio.http.{Client, URL}
-
-import java.nio.file.Path
 
 final case class UnsupportedIndexVendorError(host: String) extends ScraperError:
   def message: String = s"index scraping is not supported for host: $host"
@@ -23,7 +21,7 @@ private def scrapeIndexPage(
 private def crawlIndex(
   url: URL,
   visited: Set[URL]
-): ZIO[Client, HttpError | ParseError | UnsupportedIndexVendorError, List[URL]] =
+): ZIO[Client, HttpError | ParseError | UnsupportedIndexVendorError, List[TeaIndexEntry]] =
   for
     _ <-
       ZIO.fail(ParseError(s"index pagination cycle at ${url.encode}")).when(visited.contains(url))
@@ -31,11 +29,11 @@ private def crawlIndex(
     remaining <- page.nextPage match
       case None       => ZIO.succeed(Nil)
       case Some(next) => crawlIndex(next, visited + url)
-  yield page.teaUrls ++ remaining
+  yield page.teas ++ remaining
 
 def scrapeIndex(
   url: URL,
-  workDir: Path
-): ZIO[Client, HttpError | ParseError | UnsupportedIndexVendorError | StateError, List[URL]] =
+  seen: Set[URL]
+): ZIO[Client, HttpError | ParseError | UnsupportedIndexVendorError, List[TeaIndexEntry]] =
   crawlIndex(url.copy(fragment = None), Set.empty)
-    .flatMap(urls => rememberTeas(urls, workDir))
+    .map(_.distinctBy(_.url).filterNot(tea => seen.contains(tea.url)))

@@ -3,10 +3,14 @@ package cz.dusanrychnovsky.myteacollection.scraper
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 import cz.dusanrychnovsky.myteacollection.scraper.modes.tea.*
 import cz.dusanrychnovsky.myteacollection.scraper.modes.index.UnsupportedIndexVendorError
+import cz.dusanrychnovsky.myteacollection.scraper.notifications.NotificationConfigError
 
 import zio.*
-import zio.http.Client
+import zio.http.{Client, TestClient}
 import zio.test.*
+
+import java.nio.file.Files
+import scala.jdk.CollectionConverters.*
 
 object MainSpec extends ZIOSpecDefault:
 
@@ -24,15 +28,54 @@ object MainSpec extends ZIOSpecDefault:
           }
       },
       test("rejects index mode for vendors that only support tea-page scraping") {
-        for
-          err <- Main.program(Chunk("--index", "https://meileaf.com/teas/"))
-            .provide(Client.default.orDie)
-            .flip
-          output <- TestConsole.output
-        yield assertTrue(
-          err == UnsupportedIndexVendorError("meileaf.com"),
-          output.isEmpty
+        ZIO.scoped {
+          for
+            root <-
+              ZIO.acquireRelease(ZIO.attemptBlocking(Files.createTempDirectory("scraper-main-"))) {
+                root =>
+                  ZIO.attemptBlocking {
+                    val stream = Files.list(root)
+                    val files =
+                      try stream.iterator().asScala.toList
+                      finally stream.close()
+                    files.foreach(path => Files.delete(path))
+                    Files.delete(root)
+                  }.orDie
+              }
+            err <- Main.program(Chunk("--index", "https://meileaf.com/teas/"), root)
+              .provide(Client.default.orDie)
+              .flip
+            output <- TestConsole.output
+          yield assertTrue(
+            err == UnsupportedIndexVendorError("meileaf.com"),
+            output.isEmpty
+          )
+        }
+      },
+      test("rejects missing notification credentials or recipient before scraping") {
+        val cases = List(
+          Map.empty[String, String] -> "TEA_GMAIL_ADDRESS",
+          Map(
+            "TEA_GMAIL_ADDRESS"      -> "sender@example.com",
+            "TEA_GMAIL_APP_PASSWORD" -> "abcdefghijklmnop"
+          ) -> "TEA_NOTIFY_TO"
         )
+        ZIO.foreach(cases) { (settings, missing) =>
+          for
+            err <- Main.program(Chunk("--index", "https://store.meetea.cz/novinky/", "--notify"))
+              .provide(
+                TestClient.layer,
+                Runtime.setConfigProvider(ConfigProvider.fromMap(settings))
+              )
+              .flip
+            output <- TestConsole.output
+          yield assertTrue(
+            err match
+              case NotificationConfigError(reason) => reason.contains(missing)
+              case _                               => false,
+            output.isEmpty
+          )
+        }.map(_.reduce(_ && _))
       },
       test("propagates CLI validation errors for empty args") {
         Main
@@ -92,18 +135,26 @@ object MainSpec extends ZIOSpecDefault:
         outputErr.mkString == s"${expected.message}\n"
       )
     },
-    test("prints the index diagnostic to stderr without swallowing the failure") {
+    test("prints the notification configuration diagnostic without swallowing the failure") {
       for
         err <- Main.run.provide(
-          ZLayer.succeed(ZIOAppArgs(Chunk("--index", "https://meileaf.com/teas/"))),
-          Scope.default
+          ZLayer.succeed(ZIOAppArgs(Chunk(
+            "--index",
+            "https://store.meetea.cz/novinky/",
+            "--notify"
+          ))),
+          Scope.default,
+          Runtime.setConfigProvider(ConfigProvider.fromMap(Map.empty[String, String]))
         ).flip
         output    <- TestConsole.output
         outputErr <- TestConsole.outputErr
       yield assertTrue(
-        err == UnsupportedIndexVendorError("meileaf.com"),
-        output.isEmpty,
-        outputErr.mkString == s"${UnsupportedIndexVendorError("meileaf.com").message}\n"
+        err match
+          case error @ NotificationConfigError(reason) =>
+            reason.contains("TEA_GMAIL_ADDRESS") &&
+            outputErr.mkString == s"${error.message}\n"
+          case _ => false,
+        output.isEmpty
       )
     }
   )

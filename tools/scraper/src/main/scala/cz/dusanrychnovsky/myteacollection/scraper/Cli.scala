@@ -13,7 +13,7 @@ import java.nio.file.Path
 enum CliArgs:
   case SingleUrl(url: URL, format: OutputFormat)
   case Batch(rootDir: Path)
-  case Index(url: URL)
+  case Index(url: URL, notificationsEnabled: Boolean)
 
 enum CliResult:
   case Parsed(args: CliArgs)
@@ -46,8 +46,12 @@ private val indexOption =
     )
     .optional
     .??(
-      "Print new tea URLs as TEA: <url>; remember seen URLs in the working directory."
+      "Print new teas as <name> <url>; remember seen URLs in the working directory."
     )
+
+private val notifyOption =
+  Options.boolean("notify")
+    .??("Send one Gmail notification per new tea (requires --index).")
 
 private val urlArgument =
   Args
@@ -66,7 +70,7 @@ private val urlArgument =
     .??("Product URL from a supported e-shop.")
 
 private val command =
-  Command("scraper", formatOption ++ batchOption ++ indexOption, urlArgument)
+  Command("scraper", formatOption ++ batchOption ++ indexOption ++ notifyOption, urlArgument)
     .withHelp("Scrape one product, a collection batch, or new tea URLs from a vendor index.")
 
 private val usage =
@@ -83,15 +87,17 @@ def parseArgs(args: Chunk[String]): IO[ArgError, CliResult] =
       )
     )
     .flatMap {
-      case CommandDirective.UserDefined(Nil, ((format, rootDir, indexUrl), url)) =>
+      case CommandDirective.UserDefined(Nil, ((format, rootDir, indexUrl, notify), url)) =>
         (rootDir, indexUrl, url) match
+          case (_, None, _) if notify =>
+            ZIO.fail(ArgError("--notify requires --index <url>", usage))
           case (_, Some(_), _) if rootDir.nonEmpty || url.nonEmpty || format.nonEmpty =>
             ZIO.fail(ArgError(
               "--index cannot be combined with --batch, --format, or a product URL",
               usage
             ))
           case (None, Some(index), None) =>
-            ZIO.succeed(CliResult.Parsed(CliArgs.Index(index)))
+            ZIO.succeed(CliResult.Parsed(CliArgs.Index(index, notify)))
           case (Some(root), None, None) if root.toString.isEmpty =>
             ZIO.fail(ArgError("missing root directory for --batch", usage))
           case (Some(root), None, None) if format.isEmpty =>

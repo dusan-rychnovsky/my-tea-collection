@@ -64,7 +64,11 @@ private def writeSeenTeas(path: Path, urls: List[URL]): IO[StateError, Unit] =
     yield ()
   }
 
-def rememberTeas(urls: List[URL], workDir: Path): IO[StateError, List[URL]] =
+private[index] def withSeenTeas[R, E, A](
+  workDir: Path
+)(
+  use: (Set[URL], URL => IO[StateError, Unit]) => ZIO[R, E, A]
+): ZIO[R, StateError | E, A] =
   val statePath = workDir.resolve(".scraper-seen-teas.txt")
   val lockPath  = workDir.resolve(".scraper-seen-teas.lock")
   ZIO.scoped {
@@ -86,9 +90,16 @@ def rememberTeas(urls: List[URL], workDir: Path): IO[StateError, List[URL]] =
             "another index run is updating the history; retry later"
           ))
       )(lock => ZIO.attemptBlocking(lock.release()).orDie)
-      seen <- readSeenTeas(statePath)
-      known = seen.toSet
-      fresh = urls.distinct.filterNot(known.contains)
-      _ <- writeSeenTeas(statePath, seen ++ fresh)
-    yield fresh
+      seen     <- readSeenTeas(statePath)
+      progress <- Ref.Synchronized.make((seen, false))
+      checkpoint = (url: URL) =>
+        progress.modifyZIO { case (processed, _) =>
+          val updated = (processed :+ url).distinct
+          writeSeenTeas(statePath, updated).as(((), (updated, true)))
+        }
+      result <- use(seen.toSet, checkpoint)
+      saved  <- progress.get
+      (processed, checkpointed) = saved
+      _ <- writeSeenTeas(statePath, processed).unless(checkpointed)
+    yield result
   }

@@ -5,6 +5,7 @@ import cz.dusanrychnovsky.myteacollection.scraper.render.*
 import cz.dusanrychnovsky.myteacollection.scraper.modes.batch.*
 import cz.dusanrychnovsky.myteacollection.scraper.modes.index.*
 import cz.dusanrychnovsky.myteacollection.scraper.modes.tea.*
+import cz.dusanrychnovsky.myteacollection.scraper.notifications.*
 
 import zio.*
 import zio.http.Client
@@ -19,7 +20,7 @@ object Main extends ZIOAppDefault:
   ): ZIO[
     Client,
     ArgError | HttpError | ParseError | UnsupportedVendorError | IndexError | FileError | BatchError |
-      UnsupportedIndexVendorError | StateError,
+      UnsupportedIndexVendorError | StateError | NotificationConfigError | MailError,
     Unit
   ] =
     parseArgs(args).flatMap {
@@ -30,10 +31,8 @@ object Main extends ZIOAppDefault:
         yield ()
       case CliResult.Parsed(CliArgs.Batch(rootDir)) =>
         scrapeBatch(rootDir)
-      case CliResult.Parsed(CliArgs.Index(url)) =>
-        scrapeIndex(url, workDir).flatMap { urls =>
-          ZIO.foreachDiscard(urls)(url => Console.printLine(s"TEA: ${url.encode}").orDie)
-        }
+      case CliResult.Parsed(CliArgs.Index(url, notificationsEnabled)) =>
+        runIndexMode(url, workDir, notificationsEnabled)
       case CliResult.Help(usage) =>
         Console.printLine(usage).orDie
     }

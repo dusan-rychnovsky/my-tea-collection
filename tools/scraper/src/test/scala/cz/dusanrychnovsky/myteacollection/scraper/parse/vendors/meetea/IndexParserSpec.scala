@@ -1,5 +1,7 @@
 package cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meetea
 
+import cz.dusanrychnovsky.myteacollection.scraper.domain.{TeaIndexEntry, Title}
+
 import zio.*
 import zio.http.URL
 import zio.test.*
@@ -8,10 +10,10 @@ object IndexParserSpec extends ZIOSpecDefault:
 
   private val indexUrl = URL.decode("https://store.meetea.cz/novinky/").toOption.get
 
-  private def card(href: String): String =
+  private def card(href: String, titleHtml: String = "Product"): String =
     s"""<div class="product" data-micro="product">
        |  <a href="$href"><img src="/small.jpg" /></a>
-       |  <a class="name" data-micro="url" href="$href">Product</a>
+       |  <a class="name" data-micro="url" href="$href">$titleHtml</a>
        |</div>""".stripMargin
 
   private def page(products: String, extra: String = ""): String =
@@ -32,13 +34,35 @@ object IndexParserSpec extends ZIOSpecDefault:
       )
       parseMeeteaIndex(html, indexUrl).map { result =>
         assertTrue(
-          result.teaUrls.map(_.encode) == List(
+          result.teas.map(_.url.encode) == List(
             "https://store.meetea.cz/polozeleny-caj/oolong/",
             "https://store.meetea.cz/sheng-puer/aged/",
             "https://store.meetea.cz/caj/handmade/"
           ),
           result.nextPage.isEmpty
         )
+      }
+    },
+    test("extracts displayed titles and retains the first title for a duplicate product URL") {
+      val html = page(
+        card(
+          "/sheng-puer/old-fashioned-2023/?utm_source=news",
+          "  Old&nbsp;Fashioned <strong>2023</strong>  "
+        ) +
+          card("/sheng-puer/old-fashioned-2023/", "Changed title") +
+          card("/bily-caj/other/", "White &amp; Gold")
+      )
+      parseMeeteaIndex(html, indexUrl).map { result =>
+        assertTrue(result.teas == List(
+          TeaIndexEntry(
+            Title("Old Fashioned 2023"),
+            URL.decode("https://store.meetea.cz/sheng-puer/old-fashioned-2023/").toOption.get
+          ),
+          TeaIndexEntry(
+            Title("White & Gold"),
+            URL.decode("https://store.meetea.cz/bily-caj/other/").toOption.get
+          )
+        ))
       }
     },
     test(
@@ -64,15 +88,15 @@ object IndexParserSpec extends ZIOSpecDefault:
         "/keramika/gaiwan/",
         "/talirky-pod-konvicku/plate/"
       )
-      val html = page((paths ++ excludedPaths).map(card).mkString)
+      val html = page((paths ++ excludedPaths).map(href => card(href)).mkString)
       parseMeeteaIndex(html, indexUrl).map { result =>
-        assertTrue(result.teaUrls.map(_.encode) == paths.map("https://store.meetea.cz" + _))
+        assertTrue(result.teas.map(_.url.encode) == paths.map("https://store.meetea.cz" + _))
       }
     },
     test("accepts an empty listing or one containing only non-tea products") {
       ZIO.foreach(List(page(""), page(card("/keramika/gaiwan/")))) { html =>
         parseMeeteaIndex(html, indexUrl).map(result =>
-          assertTrue(result.teaUrls.isEmpty, result.nextPage.isEmpty)
+          assertTrue(result.teas.isEmpty, result.nextPage.isEmpty)
         )
       }.map(_.reduce(_ && _))
     },
@@ -84,6 +108,7 @@ object IndexParserSpec extends ZIOSpecDefault:
         page("""<div class="product"><a href="/shu-puer/tea/">Tea</a></div>""") ->
           "missing Meetea product name link",
         page(card(""))                                    -> "empty index link",
+        page(card("/shu-puer/tea/", " \n&nbsp; "))        -> "missing or empty Meetea product name",
         page(card("ftp://store.meetea.cz/shu-puer/tea/")) -> "absolute HTTP(S)",
         page(card("https://other.example/shu-puer/tea/")) -> "same origin"
       )

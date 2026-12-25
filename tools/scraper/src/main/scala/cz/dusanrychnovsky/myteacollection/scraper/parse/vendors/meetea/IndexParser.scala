@@ -1,6 +1,6 @@
 package cz.dusanrychnovsky.myteacollection.scraper.parse.vendors.meetea
 
-import cz.dusanrychnovsky.myteacollection.scraper.domain.TeaIndexPage
+import cz.dusanrychnovsky.myteacollection.scraper.domain.{TeaIndexEntry, TeaIndexPage, Title}
 import cz.dusanrychnovsky.myteacollection.scraper.parse.*
 
 import org.jsoup.Jsoup
@@ -12,7 +12,8 @@ import scala.jdk.CollectionConverters.*
 
 private val nonTeaCategories = Set(
   "keramika",
-  "talirky-pod-konvicku"
+  "talirky-pod-konvicku",
+  "talirky-a-tacy"
 )
 
 private def parseIndexLink(element: Element, pageUrl: URL): Either[ParseError, URL] =
@@ -35,7 +36,10 @@ private def isTeaUrl(url: URL): Boolean =
     case category :: product :: _ => !nonTeaCategories.contains(category) && product.nonEmpty
     case _                        => false
 
-private def parseProductLinks(doc: Document, pageUrl: URL): Either[ParseError, List[URL]] =
+private def parseProductLinks(
+  doc: Document,
+  pageUrl: URL
+): Either[ParseError, List[TeaIndexEntry]] =
   for
     products <- Option(doc.selectFirst("#products"))
       .toRight(ParseError("missing Meetea product listing: #products"))
@@ -45,15 +49,17 @@ private def parseProductLinks(doc: Document, pageUrl: URL): Either[ParseError, L
       (),
       ParseError("no product cards in non-empty Meetea product listing")
     )
-    urls <- cards.foldLeft[Either[ParseError, List[URL]]](Right(Nil)) { (result, card) =>
+    teas <- cards.foldLeft[Either[ParseError, List[TeaIndexEntry]]](Right(Nil)) { (result, card) =>
       for
-        urls <- result
+        teas <- result
         link <- Option(card.selectFirst("a.name"))
           .toRight(ParseError("missing Meetea product name link"))
         url <- parseIndexLink(link, pageUrl)
-      yield url.copy(queryParams = QueryParams.empty) :: urls
+        title <- Option(cleanText(link.text)).filter(_.nonEmpty)
+          .toRight(ParseError("missing or empty Meetea product name"))
+      yield TeaIndexEntry(Title(title), url.copy(queryParams = QueryParams.empty)) :: teas
     }
-  yield urls.reverse.filter(isTeaUrl).distinct
+  yield teas.reverse.filter(tea => isTeaUrl(tea.url)).distinctBy(_.url)
 
 private def parseNextPage(doc: Document, pageUrl: URL): Either[ParseError, Option[URL]] =
   val links = doc.select(
@@ -75,8 +81,8 @@ def parseMeeteaIndex(html: String, url: URL): IO[ParseError, TeaIndexPage] =
   ZIO.attempt(Jsoup.parse(html, url.encode)).orDie.flatMap { doc =>
     ZIO.fromEither {
       for
-        teaUrls <- parseProductLinks(doc, url)
-        next    <- parseNextPage(doc, url)
-      yield TeaIndexPage(teaUrls, next)
+        teas <- parseProductLinks(doc, url)
+        next <- parseNextPage(doc, url)
+      yield TeaIndexPage(teas, next)
     }
   }
