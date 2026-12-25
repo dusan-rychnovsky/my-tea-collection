@@ -3,7 +3,15 @@ ThisBuild / version      := "0.1.0-SNAPSHOT"
 
 lazy val root = (project in file("."))
   .settings(
-    name := "scraper",
+    name                       := "scraper",
+    assembly / mainClass       := Some("cz.dusanrychnovsky.myteacollection.scraper.Main"),
+    assembly / assemblyJarName := "tea-scraper.jar",
+    assembly / test            := (Test / test).value,
+    assembly / assemblyMergeStrategy := {
+      case PathList(parts @ _*) if parts.last == "module-info.class" => MergeStrategy.discard
+      case "META-INF/io.netty.versions.properties"                   => MergeStrategy.concat
+      case path => (assembly / assemblyMergeStrategy).value(path)
+    },
     libraryDependencies ++= Seq(
       "dev.zio"          %% "zio"              % "2.1.22",
       "dev.zio"          %% "zio-cli"          % "0.7.4",

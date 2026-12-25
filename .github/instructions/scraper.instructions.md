@@ -12,6 +12,8 @@ Index mode (`--index <url>`) discovers previously unseen teas from a vendor list
 
 Scala 3.8.3 · ZIO 2.1.22 · zio-cli 0.7.4 · zio-http 3.0.1 · zio-json 0.7.45 · JSoup 1.18.1 · Angus Mail 2.0.5 (Jakarta Mail) · sbt 1.11.5
 
+sbt-assembly 2.5.0 builds the standalone runtime JAR. Windows deployment uses Windows PowerShell 5.1 and Task Scheduler; its script tests use the installed Pester 3.4.0.
+
 Offline HTTP integration tests use zio-http-testkit (test scope only).
 Offline SMTP/TLS integration tests use GreenMail 2.1.18 (test scope only), with its bundled mail implementation excluded so tests use the production Angus Mail provider.
 
@@ -37,6 +39,7 @@ Everything lives under `cz.dusanrychnovsky.myteacollection.scraper`. Mode workfl
 - `modes/batch/` — `BatchMode.scala` owns `scrapeBatch`, collection-index validation, numerical-ID discovery, and staged JSON/image publication; co-locates `IndexError`, `FileError`, and `BatchError`. Reuses `scrapeTea`.
 - `modes/index/` — `IndexMode.scala` owns the three-stage `runIndexMode` pipeline: discover new title/URL entries, process each tea inline (optional notification, then `<name> <url>` console output), checkpoint each successful URL. Its package-private sender overload supports tests without real email. `IndexScraper.scala` exposes `scrapeIndex(url, seen)` returning `List[TeaIndexEntry]` and owns vendor routing, full pagination traversal, cycle detection and filtering against the supplied processed-URL snapshot; it never notifies, prints or writes state. Deduplication and processed identity remain URL-based even when titles differ. `UnsupportedIndexVendorError` lives there. `SeenTeas.scala` exclusively owns history paths, loading, locking, initialization and atomic checkpoint writes, with co-located `StateError`. Its scoped `withSeenTeas` boundary gives the orchestrator only an immutable seen-URL snapshot and a per-URL checkpoint effect, not file paths or storage implementation details.
 - (root) — `Cli.scala` owns argument definitions, `parseArgs`, generated usage, `CliArgs` (`SingleUrl`, `Batch`, `Index`), `CliResult`, and `ArgError`. Its boundary exposes only app-owned outcomes, not ZIO CLI types. `Main.program(args, workDir = Path.of("."))` dispatches modes and prints their output; the explicit working-directory parameter allows isolated filesystem integration tests without changing process-wide properties. `run` supplies the real HTTP client and prints diagnostics to stderr while preserving failures for a nonzero process exit. ZIO runtime logging uses its defaults and may share stdout with data; index discoveries are `<name> <url>` lines. `Main` never sees a `Vendor` value or builds usage documentation.
+- `deploy/windows/` — `Configure-TeaScraper.ps1` saves per-user DPAPI-encrypted Gmail credentials and registers an hourly interactive-user task; `Run-TeaScraper.ps1` launches the installed standalone JAR with independent production state and UTF-8 logs. Deployment scripts contain no personal addresses or secrets. `Deployment.Tests.ps1` covers configuration, scheduling, launcher exit codes, logging and credential handling without registering real tasks or sending email.
 
 ## Running
 
@@ -104,6 +107,59 @@ Delivery is deliberately blocking and fail-fast:
 
 The private sender overload allows local SMTP tests; production host, port, authentication, and TLS requirements are not user-disableable settings. Passwords use ZIO's redacted `Config.Secret`. JavaMail operations run at the blocking-effect boundary and translate failures into `MailError`, with authentication diagnostics that do not echo credentials.
 
+### Standalone packaging and Windows scheduling
+
+From `tools/scraper`, build with:
+
+```text
+sbt clean scalafmtCheckAll assembly
+```
+
+`assembly` runs the full scraper test suite and creates `target/scala-3.8.3/tea-scraper.jar` with the main class and runtime dependencies. Unlike ordinary `package`, it can run directly:
+
+```text
+java -jar tea-scraper.jar --help
+```
+
+Java 17 or newer must be installed; the JAR is not a native executable and does not bundle a JVM. The assembly discards library module descriptors because it runs on the classpath, concatenates Netty version metadata, and retains the plugin's default handling for service registrations and other resources. Do not resolve arbitrary merge conflicts by blindly taking the first file.
+
+Pause competing IDE compilation, or build to an isolated output directory from the sbt shell:
+
+```text
+set target := baseDirectory.value / "target" / "production-build"
+clean
+assembly
+```
+
+That variant writes the JAR under `target/production-build/scala-3.8.3/`.
+
+Install the JAR and the two runtime scripts in a user-local folder, rather than requiring administrator access to Program Files. For example, in PowerShell from `tools/scraper`:
+
+```powershell
+$app = Join-Path $env:LOCALAPPDATA 'Programs\MyTeaCollectionScraper'
+New-Item -ItemType Directory -Force -Path $app | Out-Null
+Copy-Item -LiteralPath '.\target\scala-3.8.3\tea-scraper.jar' -Destination $app
+Copy-Item -LiteralPath '.\deploy\windows\Configure-TeaScraper.ps1', '.\deploy\windows\Run-TeaScraper.ps1' -Destination $app
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$app\Configure-TeaScraper.ps1" -Sender 'sender@gmail.com' -Recipient 'recipient@gmail.com'
+```
+
+Enter the sender account's app password in that local window's secure prompt, never in command arguments or chat. The script resolves and stores an absolute Java executable path; `-JavaPath` can select another installation. It refuses to overwrite an unrelated scheduled task with the same name.
+
+Production files are separate from development/IntelliJ:
+
+| Location | Contents |
+| -------- | -------- |
+| `%LOCALAPPDATA%\Programs\MyTeaCollectionScraper` | Installed JAR and runtime scripts. |
+| `%LOCALAPPDATA%\MyTeaCollectionScraper\mail.clixml` | Encrypted Gmail credential, recipient, and Java executable path. |
+| `%LOCALAPPDATA%\MyTeaCollectionScraper\state` | Production working directory and URL-only seen-tea history. |
+| `%LOCALAPPDATA%\MyTeaCollectionScraper\logs` | Daily UTF-8/LF stdout/stderr logs with exit status. |
+
+The password is encrypted for the configuring Windows user on that machine. Do not commit the configuration, copy it between users/machines, or reuse IntelliJ's test-state directory. Reconfigure locally after a password change or moving machines. The first production poll starts with independent empty history and can notify every currently discovered entry.
+
+The task is named `MyTeaCollectionScraper`. It starts at the next whole hour and repeats every hour while that user is logged in, including when the screen is locked. It does not require a Windows password and does not run while logged out or powered off. It does not force the PC awake; `StartWhenAvailable` enables catch-up after missed schedules when possible. Overlapping task invocations are ignored; the app's state lock also protects against competing manual runs. No extra mail retries are introduced.
+
+For a manual production poll, run the installed `Run-TeaScraper.ps1 -Notify`, or use `Start-ScheduledTask -TaskName MyTeaCollectionScraper`. Inspect the dated logs and `Get-ScheduledTaskInfo -TaskName MyTeaCollectionScraper` for failures. `Run-TeaScraper.ps1 -Help` checks the installed runtime without sending email. Windows scheduler launchers load their own protected configuration and set mail variables only for the Java child process; they do not depend on interactive shell exports, SDKMAN, or the source checkout.
+
 ### Batch mode
 
 Run `--batch <rootDir>` (or `--batch=<rootDir>`) with an existing collection directory; relative paths are resolved from the working directory. The example above assumes execution from `tools/scraper` on Windows. Quote paths containing spaces inside the sbt command, e.g. `sbt 'run --batch "C:\tea collection\teas"'` in PowerShell. A product URL and `--format` cannot be combined with `--batch`: files are always JSON.
@@ -137,6 +193,13 @@ Tests mirror the `modes/` and `parse/` packages, including vendor parser specs u
 `GmailSpec` uses a scoped, non-forwarding GreenMail server on an ephemeral loopback port to exercise exact email subjects, HTML body/link text and URLs, Unicode and HTML escaping, authenticated STARTTLS delivery, wrong credentials, untrusted certificates, and refusal to downgrade to plaintext. Its self-signed-certificate trust overrides exist only in tests. Config tests use a scoped ZIO config provider, never the developer's real credentials. Index notification tests verify titles reaching the sender, send-before-record ordering, immediate abort, partial successful progress, and retrying only still-unseen teas on a later invocation. No test sends real Gmail messages.
 
 Index-mode integration tests verify email-before-print-before-checkpoint order, disabled notifications, no console record or checkpoint on mail failure, side-effect-free discovery, per-tea progress and output before checkpoint failures. Keep discovery independent of processing and checkpoint implementation.
+
+Windows deployment tests use the assembled JAR, dummy encrypted credentials, and mocked task registration. They verify hourly scheduling, independent state/logs, failure exit propagation, and rejection of plaintext credential configuration. From Windows PowerShell 5.1 in `tools/scraper`:
+
+```powershell
+$env:TEA_SCRAPER_TEST_JAR = (Resolve-Path '.\target\scala-3.8.3\tea-scraper.jar').Path
+Invoke-Pester -Script '.\deploy\windows\Deployment.Tests.ps1'
+```
 
 A package-private `scrapeBatch` overload accepts the staging-cleanup effect for deterministic delete-failure tests, avoiding platform-specific permissions or file-lock races. The normal entry point always uses Java NIO cleanup.
 
